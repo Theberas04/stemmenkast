@@ -181,6 +181,8 @@
   .meester{display:flex;align-items:center;gap:14px;background:var(--kaart-2);border:1px solid var(--lijn);
     border-radius:var(--radius);padding:13px 16px;margin-top:16px;flex-wrap:wrap}
 
+  .kanaalnoot{margin:14px 0 0;color:var(--dim);font-size:12.5px;line-height:1.6}
+
   .speler-audio{display:none}
 
   .meld{position:fixed;left:50%;bottom:26px;transform:translate(-50%,20px);background:#0f172a;color:#fff;
@@ -566,12 +568,18 @@ async function tekenMixer() {
     '<span class="tijd" id="tijd"><b>0:00</b> / ' + mmss(j.duur) + '</span>' +
     '<input type="range" class="schuif" id="zoek" min="0" max="1000" value="0">' +
     '<div class="tp-rechts">' +
-      '<a class="knop mini" href="/api/jobs/' + j.id + '/zip" download>Alle stembanden (zip)</a>' +
+      '<a class="knop mini" href="/api/jobs/' + j.id + '/bundel/meerkanaals">Meerkanaals WAV</a>' +
+      '<a class="knop mini" href="/api/jobs/' + j.id + '/bundel/tracks">Losse tracks</a>' +
+      '<a class="knop mini" href="/api/jobs/' + j.id + '/zip" download>Zip met stembanden</a>' +
     '</div></div>' +
   '<div class="kaart" style="margin-top:16px">' +
     '<h3 class="titel"><span class="motorchip">' + esc(motorNaam(j.motor)) + '</span> ' +
       esc(j.titel) + (j.artiest ? " · " + esc(j.artiest) : "") + " — " + stems.length + " stembanden</h3>" +
     '<div class="kanalen">' + kanalen + '</div>' +
+    '<p class="kanaalnoot">Meerkanaals WAV: ' +
+      stems.map((s, i) => (i + 1) + " = " + esc(s.naam)).join(", ") +
+      ' · <a href="/api/jobs/' + j.id + '/bundel/kanalen">kanaalvolgorde als tekstbestand</a>. ' +
+      'De Matroska-versie heeft dezelfde tracks, elk met naam.</p>' +
     '<div class="meester"><span style="color:var(--dim);font-size:13px">Meester</span>' +
       '<input type="range" class="schuif" id="meester-vol" min="0" max="100" value="85" style="flex:1;min-width:140px">' +
       '<a class="knop mini" href="/api/jobs/' + j.id + '/audio/origineel" target="_blank" rel="noopener">Origineel beluisteren</a>' +

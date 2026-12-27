@@ -29,6 +29,7 @@ FILES=(
   worker/separate.py
   worker/zuinig.py
   worker/engines.py
+  worker/bundel.py
   public/index.html
   public/favicon.png
   public/assets/werdens-media-logo.png

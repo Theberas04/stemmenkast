@@ -48,7 +48,7 @@ PUBLIC = HIER / "public"
 sys.path.insert(0, str(HIER / "worker"))
 import engines  # noqa: E402
 
-VERSIE = "1.1.0"
+VERSIE = "1.2.0"
 
 SLOTS: list[dict[str, str]] = engines.stembanden(engines.STANDAARD_MOTOR)
 SLOT_NAMEN = {s["slot"] for s in SLOTS}
@@ -197,6 +197,10 @@ OPSLAG: Opslag
 # ---------------------------------------------------------------------------
 # Hulpfuncties
 # ---------------------------------------------------------------------------
+BUNDEL_SLOT = threading.Lock()
+BUNDEL_BEZIG: set[int] = set()
+
+
 def nu() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
@@ -221,6 +225,40 @@ def splits_titel(bestandsnaam: str) -> tuple[str, str]:
             if links and rechts:
                 return links, rechts
     return "", stam.strip() or "Naamloos"
+
+
+def lees_mij_tekst(job: dict) -> str:
+    """Begeleidend briefje in de zip: waar komt dit vandaan en wat zit waar."""
+    motor = engines.motor(job.get("motor"))
+    regels = [
+        "Stemmenkast -- stembanden",
+        "=" * 40,
+        "",
+        f"Titel:   {job.get('titel') or 'Naamloos'}",
+        f"Artiest: {job.get('artiest') or 'onbekend'}",
+        f"Motor:   {motor['naam']} ({motor['licentie']})",
+        "",
+        "In deze map staat elke stemband als los FLAC-bestand.",
+        "",
+        "Ook als meerkanaals bestand op te halen (elke stemband een eigen",
+        "kanaal of track) via de knop in het mengpaneel:",
+        "",
+        "  * meerkanaals WAV -- 24-bits PCM, een kanaal per stemband,",
+        "    in deze volgorde:",
+        "",
+    ]
+    for i, stem in enumerate(job.get("stems") or [], start=1):
+        regels.append(f"    {i}. {stem.get('naam', stem.get('slot'))}")
+    regels += [
+        "",
+        "  * losse tracks (Matroska, .mka) -- een benoemde audiotrack per",
+        "    stemband; in VLC of mpv kies je per track wat je hoort.",
+        "",
+        "De app bevat geen code of gewichten van derden; zie ATTRIBUTION.md",
+        "in de repository voor de licenties van de gebruikte modellen.",
+        "",
+    ]
+    return "\n".join(regels)
 
 
 def parse_multipart(body: bytes, content_type: str) -> dict[str, bytes]:
@@ -497,6 +535,10 @@ class Afhandelaar(BaseHTTPRequestHandler):
             self._json({"job": job, "stems": engines.stembanden(job.get("motor")),
                         "motoren": engines.MOTOREN})
             return
+        m = re.fullmatch(r"/api/jobs/(\d+)/bundel/(meerkanaals|tracks|kanalen)", pad)
+        if m:
+            self._bundel(int(m.group(1)), m.group(2))
+            return
         m = re.fullmatch(r"/api/jobs/(\d+)/audio/([A-Za-z_]+)", pad)
         if m:
             self._audio(int(m.group(1)), m.group(2), preview=False)
@@ -642,6 +684,58 @@ class Afhandelaar(BaseHTTPRequestHandler):
     def _job_map(self, job_id: int) -> Path:
         return NUMMERS / str(job_id)
 
+    def _bundel(self, job_id: int, modus: str) -> None:
+        """Lever een bundel met elke stemband op een eigen kanaal of track.
+
+        Wordt bij het eerste verzoek gemaakt door worker/bundel.py (die het
+        zware lees- en schrijfwerk doet) en daarna van schijf geserveerd.
+        """
+        job = OPSLAG.haal(job_id)
+        if not job:
+            self._fout(404, "Nummer niet gevonden.")
+            return
+        if job["status"] != "klaar" or not job["stems"]:
+            self._fout(409, "De stembanden zijn nog niet klaar.")
+            return
+        map_ = self._job_map(job_id)
+        wav = map_ / "stembanden-meerkanaals.wav"
+        kanalen = Path(str(wav) + ".kanalen.txt")
+        if modus == "meerkanaals":
+            doel, ctype, naam = wav, "audio/wav", f"stembanden-meerkanaals-{job_id}.wav"
+        elif modus == "tracks":
+            doel = map_ / "stembanden-tracks.mka"
+            ctype, naam = "audio/x-matroska", f"stembanden-tracks-{job_id}.mka"
+        else:
+            doel, ctype, naam = kanalen, "text/plain; charset=utf-8", "kanaalvolgorde.txt"
+
+        if not doel.exists():
+            echte_modus = "meerkanaals" if modus in ("meerkanaals", "kanalen") else "tracks"
+            with BUNDEL_SLOT:
+                if job_id in BUNDEL_BEZIG:
+                    self._fout(409, "Deze bundel wordt al gemaakt; probeer het zo nog eens.")
+                    return
+                BUNDEL_BEZIG.add(job_id)
+            try:
+                commando = [str(VENV_PY), str(HIER / "worker" / "bundel.py"),
+                            "--jobmap", str(map_), "--modus", echte_modus, "--uit", str(wav if echte_modus == "meerkanaals" else doel)]
+                uitgang = subprocess.run(commando, cwd=str(HIER), capture_output=True,
+                                         text=True, timeout=1800)
+                if uitgang.returncode != 0 or not doel.exists():
+                    staart = (uitgang.stderr or uitgang.stdout or "").strip().splitlines()
+                    self._fout(500, "Kon de bundel niet maken: " + (staart[-1] if staart else "onbekende fout"))
+                    return
+            except subprocess.TimeoutExpired:
+                self._fout(504, "Het maken van de bundel duurde te lang.")
+                return
+            finally:
+                with BUNDEL_SLOT:
+                    BUNDEL_BEZIG.discard(job_id)
+
+        if not doel.exists():
+            self._fout(404, "Nog niet beschikbaar.")
+            return
+        self._bestand(doel, ctype, download=naam)
+
     def _audio(self, job_id: int, wat: str, preview: bool = False) -> None:
         job = OPSLAG.haal(job_id)
         if not job:
@@ -688,6 +782,7 @@ class Afhandelaar(BaseHTTPRequestHandler):
             with zipfile.ZipFile(tijdelijk, "w", zipfile.ZIP_STORED) as zf:
                 for item in sorted(stems_map.glob("*.flac")):
                     zf.write(item, f"{basis}/{item.name}")
+                zf.writestr(f"{basis}/LEES-MIJ.txt", lees_mij_tekst(job))
             tijdelijk.replace(doel)
         self._bestand(doel, "application/zip",
                       download=f"stembanden-{job_id}.zip")

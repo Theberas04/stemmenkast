@@ -241,6 +241,68 @@ class BestandTests(unittest.TestCase):
         self.assertEqual(status, 409)
 
 
+class BundelTests(unittest.TestCase):
+    """De meerkanaals bundel en de losse tracks."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.job_id = server.OPSLAG.voeg_toe("Bundel", "Tester", "", "")
+        map_ = server.NUMMERS / str(cls.job_id)
+        (map_ / "stems").mkdir(parents=True, exist_ok=True)
+        stems = []
+        for slot, naam in (("drums", "Drums"), ("bass", "Bas"), ("vocals", "Zang")):
+            (map_ / "stems" / f"{slot}.wav").write_bytes(klein_wav())
+            stems.append({"slot": slot, "naam": naam, "bestand": f"{slot}.wav",
+                          "grootte": len(klein_wav())})
+        (map_ / "status.json").write_text(
+            json.dumps({"fase": "klaar", "procent": 100, "duur": 0.1, "stems": stems}),
+            encoding="utf-8")
+        server.OPSLAG.werk_bij(cls.job_id, status="klaar", procent=100,
+                               stems=json.dumps(stems))
+
+    def test_meerkanaals_wav(self) -> None:
+        status, koppen, data = verzoek("GET", f"/api/jobs/{self.job_id}/bundel/meerkanaals")
+        self.assertEqual(status, 200, data[:200])
+        self.assertEqual(koppen["content-type"], "audio/wav")
+        self.assertEqual(data[:4], b"RIFF")
+        # een kanaal per stemband
+        self.assertEqual(int.from_bytes(data[22:24], "little"), 3)
+
+    def test_kanaalvolgorde(self) -> None:
+        status, _, data = verzoek("GET", f"/api/jobs/{self.job_id}/bundel/kanalen")
+        self.assertEqual(status, 200)
+        tekst = data.decode("utf-8")
+        self.assertIn("1. Drums (drums)", tekst)
+        self.assertIn("3. Zang (vocals)", tekst)
+
+    def test_losse_tracks(self) -> None:
+        status, koppen, data = verzoek("GET", f"/api/jobs/{self.job_id}/bundel/tracks")
+        self.assertEqual(status, 200, data[:200])
+        self.assertIn("matroska", koppen["content-type"])
+        self.assertEqual(data[:4], b"\x1a\x45\xdf\xa3")  # EBML-kop
+
+    def test_bundel_zonder_stems(self) -> None:
+        job_id = server.OPSLAG.voeg_toe("Nog niets", "", "", "")
+        status, _, data = json_verzoek("GET", f"/api/jobs/{job_id}/bundel/meerkanaals")
+        self.assertEqual(status, 409)
+
+    def test_onbekende_bundel(self) -> None:
+        status, _, _ = json_verzoek("GET", f"/api/jobs/{self.job_id}/bundel/onzin")
+        self.assertEqual(status, 404)
+
+    def test_zip_bevat_leesmij(self) -> None:
+        import io
+        import zipfile
+
+        status, _, data = verzoek("GET", f"/api/jobs/{self.job_id}/zip")
+        self.assertEqual(status, 200)
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            namen = zf.namelist()
+            self.assertTrue(any(n.endswith("LEES-MIJ.txt") for n in namen), namen)
+            brief = zf.read([n for n in namen if n.endswith("LEES-MIJ.txt")][0]).decode("utf-8")
+        self.assertIn("1. Drums", brief)
+
+
 class AuthTests(unittest.TestCase):
     def setUp(self) -> None:
         self.oud = server.WACHTWOORD

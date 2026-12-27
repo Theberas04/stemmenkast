@@ -37,7 +37,7 @@ Alles gebeurt op je eigen machine; er gaat geen audio naar buiten.
 | **Draait op** | Debian/Ubuntu, Proxmox-LXC of een gewone machine; **geen videokaart nodig** |
 | **Server** | Python-standaardbibliotheek, geen Node, geen Docker, geen nginx |
 | **Speler** | echte Web Audio-mixer in de pagina (volume, mute, solo, meters) |
-| **Uitvoer** | FLAC (verliesvrij) per stemband + zip van alle twaalf |
+| **Uitvoer** | FLAC per stemband, zip met alle stembanden, een meerkanaals WAV en een container met losse tracks |
 
 ### Schermen
 
@@ -114,6 +114,28 @@ Alles via omgevingsvariabelen (zie `deploy/proxmox/stemmenkast.env`):
 | `STEMKAST_PY` | `./.venv/bin/python` | python van de omgeving met torch |
 | `STEMKAST_WACHTWOORD` | *(leeg)* | als gezet: toevoegen en verwijderen achter een beheerder |
 | `MAX_UPLOAD_MB` | `200` | maximale uploadgrootte |
+
+## Elke stemband op een eigen kanaal
+
+Naast losse bestanden kun je een nummer in één keer ophalen met alle stembanden
+naast elkaar. Dat zit in het mengpaneel, in de balk boven de kanalen:
+
+| Knop | Wat je krijgt |
+|---|---|
+| **Meerkanaals WAV** | één `.wav` met evenveel kanalen als stembanden, 24-bits PCM. Audacity, Reaper, Logic en Audition zetten dit direct als aparte sporen neer. |
+| **Losse tracks** | een `.mka` (Matroska) met één **benoemde** audiotrack per stemband, verliesvrij (FLAC). In VLC of mpv kies je per track wat je hoort. |
+| **Zip met stembanden** | de losse FLAC-bestanden plus een `LEES-MIJ.txt` met de motor, de licentie en de volgorde. |
+
+De kanaalvolgorde is de volgorde op het scherm en staat onder de kanalen, en ook
+los op te halen als tekstbestand. Bij het voorbeeld hierboven is dat
+`1 = Drums, 2 = Bas, 3 = Overig, 4 = Zang, 5 = Gitaar, 6 = Piano`.
+
+Een stereostemband wordt voor het meerkanaals bestand naar één kanaal gemixt —
+"iedere stemband op een apart kanaal" betekent één kanaal per stemband, niet twee.
+De losse FLAC-bestanden en de Matroska-tracks blijven wel stereo.
+
+De bundel wordt bij het eerste verzoek gemaakt en daarna bewaard, dus de tweede
+keer is hij direct klaar.
 
 ## Prestaties en geheugen
 
