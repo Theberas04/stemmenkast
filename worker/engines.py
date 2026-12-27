@@ -62,15 +62,36 @@ MOTOREN: list[dict] = [
 MOTOR_OP_ID = {m["id"]: m for m in MOTOREN}
 STANDAARD_MOTOR = next((m["id"] for m in MOTOREN if m.get("standaard")), MOTOREN[0]["id"])
 
+# Eén vaste volgorde voor álle motoren: hetzelfde instrument staat altijd op
+# dezelfde plek, zodat kanaal 4 bij Demucs hetzelfde is als kanaal 4 bij DeFormer.
+# Zang vooraan, 'Overig' altijd achteraan. Ontbreekt een stemband bij een motor,
+# dan schuift de rest op maar blijft de onderlinge volgorde gelijk.
+VOLGORDE: list[str] = [
+    "vocals",        # 1  Zang
+    "drums",         # 2  Drums
+    "bass",          # 3  Bas
+    "piano",         # 4  Piano
+    "keys",          # 5  Toetsen
+    "ac_guitar",     # 6  Akoestische gitaar
+    "e_guitar",      # 7  Elektrische gitaar
+    "guitar",        # 8  Gitaar
+    "strings",       # 9  Strijkers
+    "wind",          # 10 Blaasinstrumenten
+    "pitched_perc",  # 11 Gestemd percussie
+    "sitar",         # 12 Sitar
+    "sfx",           # 13 Effecten
+    "other",         # 14 Overig (altijd achteraan)
+]
+_RANG = {slot: i for i, slot in enumerate(VOLGORDE)}
+
 # Deze stemband staat altijd vooraan: kanaal 1 van de meerkanaals bundel, track 1
 # van de Matroska, en het eerste kanaalstreepje in het mengpaneel.
-EERSTE = "vocals"
+EERSTE = VOLGORDE[0]
 
 
 def op_volgorde(stems: list[dict]) -> list[dict]:
-    """Zang vooraan, de rest in de aangeleverde volgorde."""
-    kop = [s for s in stems if s.get("slot") == EERSTE]
-    return kop + [s for s in stems if s.get("slot") != EERSTE]
+    """Zet de stembanden in de vaste volgorde; onbekende slots achteraan."""
+    return sorted(stems, key=lambda s: _RANG.get(s.get("slot"), len(VOLGORDE)))
 
 
 def motor(motor_id: str | None) -> dict:
@@ -79,8 +100,13 @@ def motor(motor_id: str | None) -> dict:
 
 
 def stembanden(motor_id: str | None) -> list[dict]:
-    """De stembanden van een motor, in de volgorde waarin ze worden gebruikt."""
+    """De stembanden van een motor, in de vaste volgorde."""
     return op_volgorde(list(motor(motor_id)["stems"]))
+
+
+def motoren() -> list[dict]:
+    """Alle motoren met hun stembanden in de vaste volgorde (voor de pagina)."""
+    return [{**m, "stems": op_volgorde(list(m["stems"]))} for m in MOTOREN]
 
 
 def naam_van_slot(motor_id: str | None, slot: str) -> str:

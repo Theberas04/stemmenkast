@@ -51,6 +51,10 @@ Op een telefoon:
 |---|---|
 | ![Mijn nummers op de telefoon](docs/img/05-nummers-telefoon.png) | ![Mengpaneel op de telefoon](docs/img/06-mengpaneel-telefoon.png) |
 
+Dezelfde vaste volgorde bij de zware motor:
+
+![Stembanden bij DeFormer](docs/img/07-stembanden-deformer.png)
+
 > De schermafbeeldingen komen uit `scripts/schiet-schermen.py`, op demo-nummers
 > die met `scripts/seed-demo.py` door de app zelf zijn gescheiden (echte
 > Demucs-uitvoer).
@@ -126,15 +130,38 @@ naast elkaar. Dat zit in het mengpaneel, in de balk boven de kanalen:
 | **Losse tracks** | een `.mka` (Matroska) met één **benoemde** audiotrack per stemband, verliesvrij (FLAC). In VLC of mpv kies je per track wat je hoort. |
 | **Zip met stembanden** | de losse FLAC-bestanden plus een `LEES-MIJ.txt` met de motor, de licentie en de volgorde. |
 
-De kanaalvolgorde is de volgorde op het scherm en staat onder de kanalen, en ook
-los op te halen als tekstbestand. **De zang staat altijd op kanaal 1**, daarna de
-rest. Bij het voorbeeld hierboven is dat
-`1 = Zang, 2 = Drums, 3 = Bas, 4 = Overig, 5 = Gitaar, 6 = Piano`.
+### Eén vaste volgorde voor alle motoren
 
-Die regel staat op één plek in de code (`worker/engines.py`, `EERSTE = "vocals"`)
-en geldt overal: het mengpaneel, de meerkanaals WAV, de Matroska-tracks, de zip
-en het LEES-MIJ-briefje. Ook nummers die eerder zijn gescheiden, krijgen bij het
-maken van de bundel alsnog de zang vooraan.
+De stembanden staan bij **elke** motor op dezelfde plek, zodat kanaal 4 bij
+Demucs hetzelfde instrument is als kanaal 4 bij DeFormer. Zang staat altijd op 1,
+`Overig` altijd achteraan:
+
+| # | Stemband | Demucs | DeFormer |
+|---|---|---|---|
+| 1 | Zang | ✓ | ✓ |
+| 2 | Drums | ✓ | ✓ |
+| 3 | Bas | ✓ | ✓ |
+| 4 | Piano | ✓ | ✓ |
+| 5 | Toetsen | — | ✓ |
+| 6 | Akoestische gitaar | — | ✓ |
+| 7 | Elektrische gitaar | — | ✓ |
+| 8 | Gitaar | ✓ | — |
+| 9 | Strijkers | — | ✓ |
+| 10 | Blaasinstrumenten | — | ✓ |
+| 11 | Gestemd percussie | — | ✓ |
+| 12 | Sitar | — | ✓ |
+| 13 | Effecten | — | ✓ |
+| 14 | Overig | ✓ | — |
+
+Levert een motor een stemband niet, dan slaat hij die plek over; de rest schuift
+op maar houdt dezelfde onderlinge volgorde. Demucs geeft dus `1 Zang, 2 Drums,
+3 Bas, 4 Piano, 5 Gitaar, 6 Overig` — de eerste vier zijn precies dezelfde als
+bij DeFormer.
+
+De regel staat op één plek: `worker/engines.py`, `VOLGORDE`. Hij geldt overal —
+het mengpaneel (elk kanaalstreepje toont zijn nummer), de meerkanaals WAV, de
+Matroska-tracks, de zip en het LEES-MIJ-briefje. Ook nummers die eerder zijn
+gescheiden worden bij het tonen én bij het maken van de bundel rechtgezet.
 
 Een stereostemband wordt voor het meerkanaals bestand naar één kanaal gemixt —
 "iedere stemband op een apart kanaal" betekent één kanaal per stemband, niet twee.

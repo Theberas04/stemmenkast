@@ -111,6 +111,13 @@ class BasisTests(unittest.TestCase):
         self.assertEqual(len(per_motor["demucs"]["stems"]), 6)
         self.assertEqual(len(per_motor["deformer"]["stems"]), 12)
         self.assertTrue(per_motor["demucs"]["standaard"])
+        # dezelfde vaste volgorde voor elke motor: zang vooraan, 'Overig' achteraan
+        self.assertEqual([s["slot"] for s in per_motor["demucs"]["stems"]],
+                         ["vocals", "drums", "bass", "piano", "guitar", "other"])
+        self.assertEqual([s["slot"] for s in per_motor["deformer"]["stems"]],
+                         ["vocals", "drums", "bass", "piano", "keys", "ac_guitar",
+                          "e_guitar", "strings", "wind", "pitched_perc", "sitar", "sfx"])
+        self.assertIn("vocals", data["volgorde"])
         # de standaardmotor bepaalt de losse stems-lijst; zang staat vooraan
         self.assertEqual(len(data["stems"]), 6)
         self.assertEqual(data["stems"][0]["slot"], "vocals")
@@ -301,6 +308,13 @@ class BundelTests(unittest.TestCase):
     def test_onbekende_bundel(self) -> None:
         status, _, _ = json_verzoek("GET", f"/api/jobs/{self.job_id}/bundel/onzin")
         self.assertEqual(status, 404)
+
+    def test_opgeslagen_volgorde_wordt_rechtgezet(self) -> None:
+        # Deze opdracht heeft de stembanden in een oude volgorde opgeslagen
+        # (drums, bass, vocals); de server hoort ze in de vaste volgorde te geven.
+        _, _, detail = json_verzoek("GET", f"/api/jobs/{self.job_id}")
+        self.assertEqual([s["slot"] for s in detail["job"]["stems"]],
+                         ["vocals", "drums", "bass"])
 
     def test_zip_bevat_leesmij(self) -> None:
         import io

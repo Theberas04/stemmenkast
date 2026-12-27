@@ -101,6 +101,16 @@ def main() -> int:
     b.schermafbeelding(str(uit / "01-toevoegen.png"))
     print("geschreven: 01-toevoegen.png")
 
+    # dezelfde vaste volgorde bij de zware motor
+    b.js("kiesMotor('deformer')")
+    b.wacht(0.6)
+    b.js("document.querySelector('#pagina-toevoegen .kaart:last-child').scrollIntoView({block:'end'})")
+    b.wacht(0.5)
+    b.schermafbeelding(str(uit / "07-stembanden-deformer.png"))
+    print("geschreven: 07-stembanden-deformer.png")
+    b.js("kiesMotor('demucs'); window.scrollTo(0,0)")
+    b.wacht(0.4)
+
     b.js("toonTab('nummers')")
     b.wacht(1.5)
     b.schermafbeelding(str(uit / "02-nummers.png"))

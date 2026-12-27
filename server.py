@@ -48,7 +48,7 @@ PUBLIC = HIER / "public"
 sys.path.insert(0, str(HIER / "worker"))
 import engines  # noqa: E402
 
-VERSIE = "1.3.0"
+VERSIE = "1.4.0"
 
 SLOTS: list[dict[str, str]] = engines.stembanden(engines.STANDAARD_MOTOR)
 SLOT_NAMEN = {s["slot"] for s in SLOTS}
@@ -185,7 +185,7 @@ class Opslag:
     def _naar_dict(rij: sqlite3.Row) -> dict:
         d = dict(rij)
         try:
-            d["stems"] = json.loads(d.get("stems") or "[]")
+            d["stems"] = engines.op_volgorde(json.loads(d.get("stems") or "[]"))
         except (TypeError, ValueError):
             d["stems"] = []
         return d
@@ -516,7 +516,8 @@ class Afhandelaar(BaseHTTPRequestHandler):
         if pad == "/api/stems":
             self._json({
                 "stems": SLOTS,
-                "motoren": engines.MOTOREN,
+                "motoren": engines.motoren(),
+                "volgorde": engines.VOLGORDE,
                 "versie": VERSIE,
                 "wachtwoordVereist": bool(WACHTWOORD),
                 "ingelogd": self._ingelogd(),
@@ -535,7 +536,7 @@ class Afhandelaar(BaseHTTPRequestHandler):
                 self._fout(404, "Nummer niet gevonden.")
                 return
             self._json({"job": job, "stems": engines.stembanden(job.get("motor")),
-                        "motoren": engines.MOTOREN})
+                        "motoren": engines.motoren()})
             return
         m = re.fullmatch(r"/api/jobs/(\d+)/bundel/(meerkanaals|tracks|kanalen)", pad)
         if m:
