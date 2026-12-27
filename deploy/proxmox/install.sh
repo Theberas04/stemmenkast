@@ -28,8 +28,10 @@ FILES=(
   server.py
   worker/separate.py
   worker/zuinig.py
+  worker/engines.py
   public/index.html
-  public/favicon.svg
+  public/favicon.png
+  public/assets/werdens-media-logo.png
   public/manifest.webmanifest
   public/sw.js
   public/icon-192.png

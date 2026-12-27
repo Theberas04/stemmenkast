@@ -101,10 +101,18 @@ class BasisTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(data, b"ok")
 
-    def test_stems_geeft_twaalf(self) -> None:
+    def test_motoren_en_stembanden(self) -> None:
         status, _, data = json_verzoek("GET", "/api/stems")
         self.assertEqual(status, 200)
-        self.assertEqual(len(data["stems"]), 12)
+        ids = [m["id"] for m in data["motoren"]]
+        self.assertIn("demucs", ids)
+        self.assertIn("deformer", ids)
+        per_motor = {m["id"]: m for m in data["motoren"]}
+        self.assertEqual(len(per_motor["demucs"]["stems"]), 6)
+        self.assertEqual(len(per_motor["deformer"]["stems"]), 12)
+        self.assertTrue(per_motor["demucs"]["standaard"])
+        # de standaardmotor bepaalt de losse stems-lijst
+        self.assertEqual(len(data["stems"]), 6)
         self.assertEqual(data["stems"][0]["slot"], "drums")
         self.assertFalse(data["wachtwoordVereist"])
 
@@ -155,6 +163,7 @@ class UploadTests(unittest.TestCase):
         job = data["job"]
         self.assertEqual(job["titel"], "Testlied")
         self.assertEqual(job["status"], "wacht")
+        self.assertEqual(job["motor"], "demucs")
         self.assertEqual(len(job["stems"]), 0)
 
         status, _, lijst = json_verzoek("GET", "/api/jobs")
@@ -164,7 +173,25 @@ class UploadTests(unittest.TestCase):
         status, _, detail = json_verzoek("GET", f"/api/jobs/{job['id']}")
         self.assertEqual(status, 200)
         self.assertEqual(detail["job"]["artiest"], "Tester")
+        self.assertEqual(len(detail["stems"]), 6)
+
+    def test_motor_keuze(self) -> None:
+        body, ct = multipart({"bestandsnaam": "zwaar.wav", "motor": "deformer"},
+                             "zwaar.wav", klein_wav())
+        status, _, data = json_verzoek("POST", "/api/jobs", body=body,
+                                       headers={"Content-Type": ct, "X-Stemmenkast": "1"})
+        self.assertEqual(status, 201)
+        job = data["job"]
+        self.assertEqual(job["motor"], "deformer")
+        status, _, detail = json_verzoek("GET", f"/api/jobs/{job['id']}")
         self.assertEqual(len(detail["stems"]), 12)
+
+    def test_onbekende_motor_valt_terug(self) -> None:
+        body, ct = multipart({"bestandsnaam": "x.wav", "motor": "onzin"}, "x.wav", klein_wav())
+        status, _, data = json_verzoek("POST", "/api/jobs", body=body,
+                                       headers={"Content-Type": ct, "X-Stemmenkast": "1"})
+        self.assertEqual(status, 201)
+        self.assertEqual(data["job"]["motor"], "demucs")
 
     def test_titel_uit_bestandsnaam(self) -> None:
         body, ct = multipart({"bestandsnaam": "Artiest X - Mooi Lied.wav"},
@@ -279,6 +306,21 @@ class PaginaTests(unittest.TestCase):
         html = (HIER / "public" / "index.html").read_text(encoding="utf-8")
         for bron in re.findall(r'<script[^>]*\bsrc="([^"]+)"', html):
             self.assertTrue((HIER / "public" / bron.lstrip("/")).is_file(), bron)
+
+    def test_huisstijl_tokens(self) -> None:
+        html = (HIER / "public" / "index.html").read_text(encoding="utf-8")
+        for token in ("#f4f7fb", "#ffffff", "#e3eaf4", "#0f172a", "#2ea3f2", "#1e73be"):
+            self.assertIn(token, html, f"ontbrekende huisstijlkleur {token}")
+        self.assertIn("Werdens Media", html)
+        self.assertIn("/assets/werdens-media-logo.png", html)
+        self.assertTrue((HIER / "public" / "assets" / "werdens-media-logo.png").is_file())
+
+    def test_logo_wordt_geserveerd(self) -> None:
+        status, koppen, data = verzoek("GET", "/assets/werdens-media-logo.png")
+        self.assertEqual(status, 200)
+        self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
+        status, _, _ = verzoek("GET", "/favicon.png")
+        self.assertEqual(status, 200)
 
 
 class DeployTests(unittest.TestCase):

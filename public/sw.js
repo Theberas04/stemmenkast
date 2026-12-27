@@ -1,7 +1,7 @@
 /* Stemmenkast service worker -- alleen de app-schil, nooit audio of API. */
-const CACHE = "stemmenkast-v1";
-const SHELL = ["/", "/index.html", "/favicon.svg", "/manifest.webmanifest",
-               "/icon-192.png", "/icon-512.png"];
+const CACHE = "stemmenkast-v2";
+const SHELL = ["/", "/index.html", "/favicon.png", "/manifest.webmanifest",
+               "/icon-192.png", "/icon-512.png", "/assets/werdens-media-logo.png"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

@@ -24,6 +24,7 @@ import uuid
 from pathlib import Path
 
 BASE = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8787").rstrip("/")
+MOTOR = os.environ.get("STEMKAST_MOTOR", "demucs")
 
 DEMOS = [
     ("De Kelders", "Nachtdienst", 22,
@@ -115,7 +116,8 @@ def main() -> int:
         pad = werkmap / f"{artiest} - {titel}.wav"
         print(f"Clip maken: {artiest} - {titel} ({duur}s)")
         maak_clip(pad, duur, t1, t2, t3, t4)
-        data = post_job({"titel": titel, "artiest": artiest, "bestandsnaam": pad.name},
+        data = post_job({"titel": titel, "artiest": artiest, "bestandsnaam": pad.name,
+                         "motor": MOTOR},
                         pad.name, pad.read_bytes())
         job = data.get("job") or {}
         print(f"Toegevoegd als job {job.get('id')}")

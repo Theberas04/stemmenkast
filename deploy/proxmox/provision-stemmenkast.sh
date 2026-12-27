@@ -47,8 +47,9 @@ if ! binnen "test -x ${APP_DIR}/.venv/bin/python"; then
   binnen "python3 -m venv ${APP_DIR}/.venv && ${APP_DIR}/.venv/bin/pip install --quiet --upgrade pip"
   binnen "${APP_DIR}/.venv/bin/pip install --quiet numpy soundfile"
   binnen "${APP_DIR}/.venv/bin/pip install --quiet torch torchaudio --index-url https://download.pytorch.org/whl/cpu"
+  binnen "${APP_DIR}/.venv/bin/pip install --quiet demucs"
   binnen "${APP_DIR}/.venv/bin/pip install --quiet --no-deps 'deformer @ git+https://github.com/facebookresearch/DeFormer.git@main'"
-  binnen "${APP_DIR}/.venv/bin/python -c 'import torch, deformer; print(torch.__version__)'"
+  binnen "${APP_DIR}/.venv/bin/python -c 'import torch, demucs; print(torch.__version__, demucs.__version__)'"
 else
   zeg "Virtuele omgeving aanwezig"
 fi

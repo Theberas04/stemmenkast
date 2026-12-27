@@ -5,7 +5,7 @@ derden; de scheiding gebeurt via een extern model dat op de machine zelf wordt
 geinstalleerd. Hieronder staan de onderdelen die de app gebruikt, met hun
 licentie.
 
-## DeFormer (het scheidingsmodel)
+## Het scheidingsmodel DeFormer
 
 - **Wat:** `DeFormer: Latent-Based Music Source Separation Beyond Four Stems`,
   Or Tal en Yossi Adi, ICLR 2027. Code en checkpoints van Meta FAIR en de
@@ -22,6 +22,15 @@ licentie.
 De twaalf stembanden die het model levert, in uitvoervolgorde:
 `drums, bass, vocals, piano, ac_guitar, e_guitar, wind, pitched_perc, keys,
 sitar, sfx, strings`.
+
+## Het scheidingsmodel Demucs
+
+- **Wat:** `Hybrid Transformers for Music Source Separation` (HTDemucs), Meta AI.
+  Stemmenkast gebruikt de variant `htdemucs_6s`.
+- **Code:** https://github.com/facebookresearch/demucs
+- **Licentie:** **MIT** -- vrij te gebruiken, ook commercieel, met
+  naamsvermelding.
+- **Stembanden:** `drums, bass, vocals, guitar, piano, other`.
 
 ## Overige onderdelen
 

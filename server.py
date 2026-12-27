@@ -45,23 +45,14 @@ from pathlib import Path
 HIER = Path(__file__).resolve().parent
 PUBLIC = HIER / "public"
 
-VERSIE = "1.0.0"
+sys.path.insert(0, str(HIER / "worker"))
+import engines  # noqa: E402
 
-SLOTS: list[dict[str, str]] = [
-    {"slot": "drums", "naam": "Drums"},
-    {"slot": "bass", "naam": "Bas"},
-    {"slot": "vocals", "naam": "Zang"},
-    {"slot": "piano", "naam": "Piano"},
-    {"slot": "ac_guitar", "naam": "Akoestische gitaar"},
-    {"slot": "e_guitar", "naam": "Elektrische gitaar"},
-    {"slot": "wind", "naam": "Blaasinstrumenten"},
-    {"slot": "pitched_perc", "naam": "Gestemd percussie"},
-    {"slot": "keys", "naam": "Toetsen"},
-    {"slot": "sitar", "naam": "Sitar"},
-    {"slot": "sfx", "naam": "Effecten"},
-    {"slot": "strings", "naam": "Strijkers"},
-]
+VERSIE = "1.1.0"
+
+SLOTS: list[dict[str, str]] = engines.stembanden(engines.STANDAARD_MOTOR)
 SLOT_NAMEN = {s["slot"] for s in SLOTS}
+MOTOR_IDS = {m["id"] for m in engines.MOTOREN}
 AUDIO_EXT = {".wav", ".flac", ".ogg", ".oga", ".mp3", ".m4a", ".aac", ".opus", ".aiff", ".aif", ".wma"}
 CONVERTEER_EXT = {".mp3", ".m4a", ".aac", ".opus", ".wma", ".aiff", ".aif"}
 
@@ -69,7 +60,10 @@ DATA_DIR = Path(os.environ.get("DATA_DIR", HIER / "media")).resolve()
 DB_PAD = DATA_DIR / "stemmenkast.db"
 NUMMERS = DATA_DIR / "nummers"
 CKPT = Path(os.environ.get("STEMKAST_CKPT", HIER / "models" / "deformer_s.pt")).resolve()
-VENV_PY = Path(os.environ.get("STEMKAST_PY", HIER / ".venv" / "bin" / "python")).resolve()
+# Let op: hier geen .resolve(). De python in een virtuele omgeving is een
+# symlink naar de systeem-python; resolve() volgt die en dan valt de omgeving
+# weg ("No module named 'soundfile'"). Maak het pad alleen absoluut.
+VENV_PY = Path(os.path.abspath(os.environ.get("STEMKAST_PY", str(HIER / ".venv" / "bin" / "python"))))
 WACHTWOORD = os.environ.get("STEMKAST_WACHTWOORD", "").strip()
 MAX_UPLOAD = int(os.environ.get("MAX_UPLOAD_MB", "200")) * 1024 * 1024
 SESSIE_DAGEN = 120
@@ -98,6 +92,7 @@ class Opslag:
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     titel TEXT NOT NULL DEFAULT '',
                     artiest TEXT NOT NULL DEFAULT '',
+                    motor TEXT NOT NULL DEFAULT 'demucs',
                     bestand TEXT NOT NULL,
                     origineel TEXT NOT NULL DEFAULT '',
                     duur REAL NOT NULL DEFAULT 0,
@@ -116,14 +111,22 @@ class Opslag:
                 );
                 """
             )
+            self._kolom_erbij("jobs", "motor", "TEXT NOT NULL DEFAULT 'demucs'")
             self.db.commit()
 
-    def voeg_toe(self, titel: str, artiest: str, bestand: str, origineel: str) -> int:
+    def _kolom_erbij(self, tabel: str, kolom: str, soort: str) -> None:
+        """Een kolom toevoegen als die nog niet bestaat (installaties van een oudere versie)."""
+        bestaand = {rij["name"] for rij in self.db.execute(f"PRAGMA table_info({tabel})")}
+        if kolom not in bestaand:
+            self.db.execute(f"ALTER TABLE {tabel} ADD COLUMN {kolom} {soort}")
+
+    def voeg_toe(self, titel: str, artiest: str, bestand: str, origineel: str,
+                 motor: str | None = None) -> int:
         with self._slot:
             cur = self.db.execute(
-                "INSERT INTO jobs (titel, artiest, bestand, origineel, aangemaakt) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (titel, artiest, bestand, origineel, nu()),
+                "INSERT INTO jobs (titel, artiest, bestand, origineel, motor, aangemaakt) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (titel, artiest, bestand, origineel, motor or engines.STANDAARD_MOTOR, nu()),
             )
             self.db.commit()
             nieuwe = cur.lastrowid
@@ -318,12 +321,14 @@ class Werknemer(threading.Thread):
         try:
             map_ = NUMMERS / str(job_id)
             input_pad = Path(job["bestand"])
+            motor = engines.motor(job.get("motor"))
             OPSLAG.werk_bij(job_id, status="bezig", procent=1,
-                            melding="Model laden…", fout="")
+                            melding=f"Model {motor['naam']} laden…", fout="")
             commando = [
                 str(VENV_PY), str(HIER / "worker" / "separate.py"),
                 "--input", str(input_pad),
                 "--outdir", str(map_),
+                "--engine", motor["id"],
                 "--ckpt", str(CKPT),
             ]
             status_pad = map_ / "status.json"
@@ -340,6 +345,10 @@ class Werknemer(threading.Thread):
                     break
                 time.sleep(0.6)
             uitvoer = proc.stdout.read() if proc.stdout else ""
+            try:
+                (map_ / "worker.log").write_text(uitvoer or "", encoding="utf-8")
+            except OSError:
+                pass
             laatste = uitvoer.strip().splitlines()[-1] if uitvoer.strip() else laatste
             if proc.returncode != 0:
                 OPSLAG.werk_bij(job_id, status="fout", procent=0,
@@ -467,6 +476,7 @@ class Afhandelaar(BaseHTTPRequestHandler):
         if pad == "/api/stems":
             self._json({
                 "stems": SLOTS,
+                "motoren": engines.MOTOREN,
                 "versie": VERSIE,
                 "wachtwoordVereist": bool(WACHTWOORD),
                 "ingelogd": self._ingelogd(),
@@ -484,7 +494,8 @@ class Afhandelaar(BaseHTTPRequestHandler):
             if not job:
                 self._fout(404, "Nummer niet gevonden.")
                 return
-            self._json({"job": job, "stems": SLOTS})
+            self._json({"job": job, "stems": engines.stembanden(job.get("motor")),
+                        "motoren": engines.MOTOREN})
             return
         m = re.fullmatch(r"/api/jobs/(\d+)/audio/([A-Za-z_]+)", pad)
         if m:
@@ -603,8 +614,11 @@ class Afhandelaar(BaseHTTPRequestHandler):
         artiest = (velden.get("artiest") or b"").decode("utf-8", "replace").strip()
         if not titel and not artiest:
             artiest, titel = splits_titel(naam)
+        motor = (velden.get("motor") or b"").decode("utf-8", "replace").strip().lower()
+        if motor not in MOTOR_IDS:
+            motor = engines.STANDAARD_MOTOR
 
-        plaats = OPSLAG.voeg_toe(titel or "Naamloos", artiest, "", "")
+        plaats = OPSLAG.voeg_toe(titel or "Naamloos", artiest, "", "", motor)
         job_id = int(plaats)
         map_ = NUMMERS / str(job_id)
         map_.mkdir(parents=True, exist_ok=True)
@@ -637,7 +651,13 @@ class Afhandelaar(BaseHTTPRequestHandler):
             pad = self._job_map(job_id) / (job["origineel"] or "input.wav")
             ctype = "application/octet-stream"
             download = None
-        elif wat in SLOT_NAMEN:
+        else:
+            # Elke motor levert zijn eigen stembanden; de opgeslagen lijst is de
+            # waarheid, niet een vaste namenlijst.
+            bekend = {s["slot"] for s in engines.stembanden(job.get("motor"))}
+            if wat not in bekend:
+                self._fout(404, "Onbekende stemband.")
+                return
             if preview:
                 pad = self._job_map(job_id) / "stems_mp3" / f"{wat}.mp3"
                 ctype = "audio/mpeg"
@@ -646,9 +666,6 @@ class Afhandelaar(BaseHTTPRequestHandler):
                 pad = self._job_map(job_id) / "stems" / f"{wat}.flac"
                 ctype = "audio/flac"
                 download = f"{wat}.flac"
-        else:
-            self._fout(404, "Onbekende stemband.")
-            return
         if not pad.exists():
             self._fout(404, "Nog niet beschikbaar.")
             return
@@ -778,8 +795,9 @@ def main() -> int:
 
     if not CKPT.exists():
         sys.stderr.write(
-            f"[stemmenkast] Let op: checkpoint niet gevonden op {CKPT}.\n"
-            f"              Haal het op met: scripts/fetch-model.sh\n")
+            f"[stemmenkast] Let op: DeFormer-checkpoint niet gevonden op {CKPT}.\n"
+            f"              Alleen nodig voor de motor 'deformer'; haal het op met scripts/fetch-model.sh\n"
+            f"              De standaardmotor Demucs haalt zijn model zelf op bij het eerste gebruik.\n")
 
     werknemer = Werknemer()
     werknemer.start()

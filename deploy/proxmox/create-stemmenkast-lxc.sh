@@ -7,8 +7,8 @@ set -euo pipefail
 
 APP="stemmenkast"
 HOSTNAME_CT="${APP}"
-MEMORY="${MEMORY:-12288}"
-SWAP="${SWAP:-6144}"
+MEMORY="${MEMORY:-4096}"
+SWAP="${SWAP:-2048}"
 CORES="${CORES:-2}"
 SCHIJF_GB="${SCHIJF_GB:-20}"
 BRIDGE="${BRIDGE:-vmbr0}"
