@@ -1,0 +1,8 @@
+.venv/
+media/
+*.pt
+data/
+__pycache__/
+*.pyc
+/cache/
+docs/img/_werk/

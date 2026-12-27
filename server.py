@@ -1,0 +1,806 @@
+#!/usr/bin/env python3
+"""Stemmenkast -- self-hosted 12-stem muziekscheider.
+
+Eén proces, alleen de standaardbibliotheek voor de webserver. Het zware werk
+(torch + DeFormer) gebeurt in een los worker-proces dat de server start; zie
+worker/separate.py.
+
+Draaien:
+    python3 server.py                 # standaard op poort 8787
+    PORT=80 python3 server.py
+
+Instellingen via omgevingsvariabelen:
+    PORT             poort (standaard 8787)
+    HOST             bindadres (standaard 0.0.0.0)
+    DATA_DIR         map met nummers + database (standaard ./media)
+    STEMKAST_CKPT    pad naar het DeFormer-checkpoint
+    STEMKAST_PY      python van de venv (standaard ./.venv/bin/python)
+    STEMKAST_WACHTWOORD  wachtwoord voor toevoegen/verwijderen (leeg = open)
+    MAX_UPLOAD_MB    maximale uploadgrootte (standaard 200)
+"""
+from __future__ import annotations
+
+import gzip
+import hashlib
+import hmac
+import http.cookies
+import ipaddress
+import json
+import os
+import re
+import secrets
+import shutil
+import socket
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+import unicodedata
+import urllib.parse
+import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+HIER = Path(__file__).resolve().parent
+PUBLIC = HIER / "public"
+
+VERSIE = "1.0.0"
+
+SLOTS: list[dict[str, str]] = [
+    {"slot": "drums", "naam": "Drums"},
+    {"slot": "bass", "naam": "Bas"},
+    {"slot": "vocals", "naam": "Zang"},
+    {"slot": "piano", "naam": "Piano"},
+    {"slot": "ac_guitar", "naam": "Akoestische gitaar"},
+    {"slot": "e_guitar", "naam": "Elektrische gitaar"},
+    {"slot": "wind", "naam": "Blaasinstrumenten"},
+    {"slot": "pitched_perc", "naam": "Gestemd percussie"},
+    {"slot": "keys", "naam": "Toetsen"},
+    {"slot": "sitar", "naam": "Sitar"},
+    {"slot": "sfx", "naam": "Effecten"},
+    {"slot": "strings", "naam": "Strijkers"},
+]
+SLOT_NAMEN = {s["slot"] for s in SLOTS}
+AUDIO_EXT = {".wav", ".flac", ".ogg", ".oga", ".mp3", ".m4a", ".aac", ".opus", ".aiff", ".aif", ".wma"}
+CONVERTEER_EXT = {".mp3", ".m4a", ".aac", ".opus", ".wma", ".aiff", ".aif"}
+
+DATA_DIR = Path(os.environ.get("DATA_DIR", HIER / "media")).resolve()
+DB_PAD = DATA_DIR / "stemmenkast.db"
+NUMMERS = DATA_DIR / "nummers"
+CKPT = Path(os.environ.get("STEMKAST_CKPT", HIER / "models" / "deformer_s.pt")).resolve()
+VENV_PY = Path(os.environ.get("STEMKAST_PY", HIER / ".venv" / "bin" / "python")).resolve()
+WACHTWOORD = os.environ.get("STEMKAST_WACHTWOORD", "").strip()
+MAX_UPLOAD = int(os.environ.get("MAX_UPLOAD_MB", "200")) * 1024 * 1024
+SESSIE_DAGEN = 120
+STANDAARD_POORT = 8787
+
+
+# ---------------------------------------------------------------------------
+# Opslaglaag
+# ---------------------------------------------------------------------------
+class Opslag:
+    """SQLite met één gedeelde verbinding achter een RLock."""
+
+    def __init__(self, pad: Path) -> None:
+        pad.parent.mkdir(parents=True, exist_ok=True)
+        self._slot = threading.RLock()
+        self.db = sqlite3.connect(str(pad), check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self._maak_tabellen()
+
+    def _maak_tabellen(self) -> None:
+        with self._slot:
+            self.db.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS jobs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    titel TEXT NOT NULL DEFAULT '',
+                    artiest TEXT NOT NULL DEFAULT '',
+                    bestand TEXT NOT NULL,
+                    origineel TEXT NOT NULL DEFAULT '',
+                    duur REAL NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'wacht',
+                    procent INTEGER NOT NULL DEFAULT 0,
+                    melding TEXT NOT NULL DEFAULT 'In de wachtrij',
+                    stems TEXT NOT NULL DEFAULT '[]',
+                    fout TEXT NOT NULL DEFAULT '',
+                    seconden REAL NOT NULL DEFAULT 0,
+                    aangemaakt TEXT NOT NULL,
+                    voltooid TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE IF NOT EXISTS sessies (
+                    sleutel TEXT PRIMARY KEY,
+                    vervalt TEXT NOT NULL
+                );
+                """
+            )
+            self.db.commit()
+
+    def voeg_toe(self, titel: str, artiest: str, bestand: str, origineel: str) -> int:
+        with self._slot:
+            cur = self.db.execute(
+                "INSERT INTO jobs (titel, artiest, bestand, origineel, aangemaakt) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (titel, artiest, bestand, origineel, nu()),
+            )
+            self.db.commit()
+            nieuwe = cur.lastrowid
+        return self.haal(nieuwe)["id"]
+
+    def haal(self, job_id: int) -> dict | None:
+        with self._slot:
+            rij = self.db.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        return self._naar_dict(rij) if rij else None
+
+    def lijst(self) -> list[dict]:
+        with self._slot:
+            rijen = self.db.execute("SELECT * FROM jobs ORDER BY id DESC").fetchall()
+        return [self._naar_dict(r) for r in rijen]
+
+    def werk_bij(self, job_id: int, **velden) -> None:
+        if not velden:
+            return
+        kolommen = ", ".join(f"{k} = ?" for k in velden)
+        with self._slot:
+            self.db.execute(f"UPDATE jobs SET {kolommen} WHERE id = ?", (*velden.values(), job_id))
+            self.db.commit()
+
+    def verwijder(self, job_id: int) -> None:
+        with self._slot:
+            self.db.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+            self.db.commit()
+
+    def maak_sessie(self) -> str:
+        sleutel = secrets.token_urlsafe(32)
+        with self._slot:
+            self.db.execute(
+                "INSERT INTO sessies (sleutel, vervalt) VALUES (?, ?)",
+                (sleutel, tijd_plus_dagen(SESSIE_DAGEN)),
+            )
+            self.db.commit()
+        return sleutel
+
+    def sessie_geldig(self, sleutel: str | None) -> bool:
+        if not sleutel:
+            return False
+        with self._slot:
+            rij = self.db.execute(
+                "SELECT vervalt FROM sessies WHERE sleutel = ?", (sleutel,)
+            ).fetchone()
+        return bool(rij and rij["vervalt"] > nu())
+
+    def eindig_sessie(self, sleutel: str | None) -> None:
+        if not sleutel:
+            return
+        with self._slot:
+            self.db.execute("DELETE FROM sessies WHERE sleutel = ?", (sleutel,))
+            self.db.commit()
+
+    @staticmethod
+    def _naar_dict(rij: sqlite3.Row) -> dict:
+        d = dict(rij)
+        try:
+            d["stems"] = json.loads(d.get("stems") or "[]")
+        except (TypeError, ValueError):
+            d["stems"] = []
+        return d
+
+
+OPSLAG: Opslag
+
+
+# ---------------------------------------------------------------------------
+# Hulpfuncties
+# ---------------------------------------------------------------------------
+def nu() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def tijd_plus_dagen(dagen: int) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + dagen * 86400))
+
+
+def veilige_naam(tekst: str, max_lengte: int = 60) -> str:
+    tekst = unicodedata.normalize("NFKD", tekst or "").encode("ascii", "ignore").decode()
+    tekst = re.sub(r"[^A-Za-z0-9._ -]+", "", tekst).strip().replace(" ", "_")
+    return tekst[:max_lengte] or "naamloos"
+
+
+def splits_titel(bestandsnaam: str) -> tuple[str, str]:
+    """'Artiest - Titel.mp3' -> (artiest, titel). Anders titel = bestandsnaam."""
+    stam = Path(bestandsnaam).stem
+    for scheiding in (" - ", " – ", " — "):
+        if scheiding in stam:
+            links, rechts = stam.split(scheiding, 1)
+            links, rechts = links.strip(), rechts.strip()
+            if links and rechts:
+                return links, rechts
+    return "", stam.strip() or "Naamloos"
+
+
+def parse_multipart(body: bytes, content_type: str) -> dict[str, bytes]:
+    """Minimale multipart/form-data-parser (cgi is weg sinds Python 3.13)."""
+    boundary = None
+    for deel in content_type.split(";"):
+        deel = deel.strip()
+        if deel.startswith("boundary="):
+            boundary = deel[len("boundary="):].strip().strip('"').encode()
+            break
+    if not boundary:
+        return {}
+    velden: dict[str, bytes] = {}
+    for chunk in body.split(b"--" + boundary)[1:]:
+        if chunk.startswith(b"--"):
+            break
+        if chunk.startswith(b"\r\n"):
+            chunk = chunk[2:]
+        if b"\r\n\r\n" not in chunk:
+            continue
+        ruwe_kop, inhoud = chunk.split(b"\r\n\r\n", 1)
+        if inhoud.endswith(b"\r\n"):
+            inhoud = inhoud[:-2]
+        naam = None
+        for regel in ruwe_kop.decode("utf-8", "replace").splitlines():
+            if "Content-Disposition" in regel:
+                for tok in regel.split(";"):
+                    tok = tok.strip()
+                    if tok.startswith('name="'):
+                        naam = tok[6:-1]
+        if naam:
+            velden[naam] = inhoud
+    return velden
+
+
+def ffmpeg_naar_wav(bron: Path, doel: Path) -> bool:
+    """Zet willekeurig audioformaat om naar 44.1 kHz stereo WAV."""
+    doel.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        proc = subprocess.run(
+            ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(bron),
+             "-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le", str(doel)],
+            capture_output=True, text=True, timeout=900,
+        )
+        return proc.returncode == 0 and doel.exists() and doel.stat().st_size > 44
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def audio_duur(pad: Path) -> float:
+    """Duur via ffprobe; 0.0 als het niet lukt."""
+    try:
+        proc = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=nw=1:nk=1", str(pad)],
+            capture_output=True, text=True, timeout=60,
+        )
+        return round(float(proc.stdout.strip()), 2)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 0.0
+
+
+# ---------------------------------------------------------------------------
+# Werknemer: pakt wachtende opdrachten en draait de scheiding
+# ---------------------------------------------------------------------------
+class Werknemer(threading.Thread):
+    def __init__(self) -> None:
+        super().__init__(daemon=True, name="werknemer")
+        self._stop_event = threading.Event()
+        self._bezig: int | None = None
+
+    def stop(self) -> None:
+        self._stop_event.set()
+
+    def run(self) -> None:
+        while not self._stop_event.is_set():
+            job = self._volgende()
+            if not job:
+                self._stop_event.wait(2.0)
+                continue
+            try:
+                self._draai(job)
+            except Exception as fout:  # pragma: no cover
+                OPSLAG.werk_bij(job["id"], status="fout", fout=str(fout),
+                                melding="Onverwachte fout in de werker")
+
+    def _volgende(self) -> dict | None:
+        if self._bezig is not None:
+            return None
+        for job in reversed(OPSLAG.lijst()):
+            if job["status"] == "wacht":
+                return job
+        return None
+
+    def _draai(self, job: dict) -> None:
+        job_id = job["id"]
+        self._bezig = job_id
+        try:
+            map_ = NUMMERS / str(job_id)
+            input_pad = Path(job["bestand"])
+            OPSLAG.werk_bij(job_id, status="bezig", procent=1,
+                            melding="Model laden…", fout="")
+            commando = [
+                str(VENV_PY), str(HIER / "worker" / "separate.py"),
+                "--input", str(input_pad),
+                "--outdir", str(map_),
+                "--ckpt", str(CKPT),
+            ]
+            status_pad = map_ / "status.json"
+            if status_pad.exists():
+                status_pad.unlink()
+            proc = subprocess.Popen(commando, cwd=str(HIER),
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True)
+            laatste = ""
+            while proc.poll() is None:
+                self._lees_status(job_id, status_pad)
+                if self._stop_event.is_set():
+                    proc.terminate()
+                    break
+                time.sleep(0.6)
+            uitvoer = proc.stdout.read() if proc.stdout else ""
+            laatste = uitvoer.strip().splitlines()[-1] if uitvoer.strip() else laatste
+            if proc.returncode != 0:
+                OPSLAG.werk_bij(job_id, status="fout", procent=0,
+                                melding="Scheiding mislukt",
+                                fout=laatste or f"werker stopte met code {proc.returncode}")
+                return
+            self._lees_status(job_id, status_pad, definitief=True)
+        finally:
+            self._bezig = None
+
+    def _lees_status(self, job_id: int, pad: Path, definitief: bool = False) -> None:
+        try:
+            inhoud = json.loads(pad.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        fase = inhoud.get("fase", "bezig")
+        if fase == "klaar" or definitief:
+            OPSLAG.werk_bij(job_id, status="klaar", procent=100,
+                            melding="Klaar", stems=json.dumps(inhoud.get("stems", [])),
+                            duur=inhoud.get("duur", 0) or 0,
+                            seconden=inhoud.get("seconden", 0) or 0,
+                            voltooid=nu())
+        elif fase == "fout":
+            OPSLAG.werk_bij(job_id, status="fout", procent=0,
+                            melding=inhoud.get("melding", "Scheiding mislukt"),
+                            fout=inhoud.get("melding", ""))
+        else:
+            OPSLAG.werk_bij(job_id, status="bezig",
+                            procent=int(inhoud.get("procent", 0)),
+                            melding=inhoud.get("melding", "Bezig"),
+                            duur=inhoud.get("duur", 0) or 0)
+
+
+# ---------------------------------------------------------------------------
+# HTTP
+# ---------------------------------------------------------------------------
+class Afhandelaar(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "Stemmenkast/" + VERSIE
+
+    def __init__(self, *args, **kwargs):  # noqa: D401
+        self._body_cache: bytes | None = None
+        super().__init__(*args, **kwargs)
+
+    # -- hulpmiddelen ------------------------------------------------------
+    def _body(self) -> bytes:
+        if self._body_cache is None:
+            lengte = int(self.headers.get("Content-Length") or 0)
+            self._body_cache = self.rfile.read(lengte) if lengte else b""
+        return self._body_cache
+
+    def handle_one_request(self) -> None:  # noqa: D401
+        self._body_cache = None
+        try:
+            super().handle_one_request()
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+
+    def log_message(self, format, *args) -> None:  # noqa: A002
+        sys.stderr.write("%s - - [%s] %s\n" % (
+            self.address_string(), self.log_date_time_string(), format % args))
+
+    def _json(self, data, status: int = 200, extra_headers: dict | None = None) -> None:
+        ruw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        if "gzip" in (self.headers.get("Accept-Encoding") or "") and len(ruw) > 512:
+            ruw = gzip.compress(ruw)
+            gzip_vlag = True
+        else:
+            gzip_vlag = False
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(ruw)))
+        if gzip_vlag:
+            self.send_header("Content-Encoding", "gzip")
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (extra_headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(ruw)
+
+    def _fout(self, status: int, melding: str) -> None:
+        self._json({"fout": melding}, status)
+
+    def _tekst(self, tekst: str, status: int = 200, ctype: str = "text/plain; charset=utf-8") -> None:
+        ruw = tekst.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(ruw)))
+        self.end_headers()
+        self.wfile.write(ruw)
+
+    def _cookie(self, naam: str) -> str | None:
+        ruw = self.headers.get("Cookie")
+        if not ruw:
+            return None
+        koek = http.cookies.SimpleCookie()
+        try:
+            koek.load(ruw)
+        except http.cookies.CookieError:
+            return None
+        return koek[naam].value if naam in koek else None
+
+    def _ingelogd(self) -> bool:
+        if not WACHTWOORD:
+            return True
+        return OPSLAG.sessie_geldig(self._cookie("stemkast_sessie"))
+
+    def _eist_inlog(self) -> bool:
+        """True als de aanvraag mag doorgaan, anders is er al een 401 gestuurd."""
+        if self._ingelogd():
+            return True
+        self._fout(401, "Log eerst in als beheerder.")
+        return False
+
+    def _csrf_ok(self) -> bool:
+        return self.headers.get("X-Stemmenkast") == "1"
+
+    # -- routers -----------------------------------------------------------
+    def do_GET(self) -> None:  # noqa: N802
+        url = urllib.parse.urlsplit(self.path)
+        pad = urllib.parse.unquote(url.path)
+        if pad == "/healthz":
+            self._tekst("ok")
+            return
+        if pad == "/api/stems":
+            self._json({
+                "stems": SLOTS,
+                "versie": VERSIE,
+                "wachtwoordVereist": bool(WACHTWOORD),
+                "ingelogd": self._ingelogd(),
+            })
+            return
+        if pad == "/api/sessie":
+            self._json({"wachtwoordVereist": bool(WACHTWOORD), "ingelogd": self._ingelogd()})
+            return
+        if pad == "/api/jobs":
+            self._json({"jobs": OPSLAG.lijst()})
+            return
+        m = re.fullmatch(r"/api/jobs/(\d+)", pad)
+        if m:
+            job = OPSLAG.haal(int(m.group(1)))
+            if not job:
+                self._fout(404, "Nummer niet gevonden.")
+                return
+            self._json({"job": job, "stems": SLOTS})
+            return
+        m = re.fullmatch(r"/api/jobs/(\d+)/audio/([A-Za-z_]+)", pad)
+        if m:
+            self._audio(int(m.group(1)), m.group(2), preview=False)
+            return
+        m = re.fullmatch(r"/api/jobs/(\d+)/preview/([A-Za-z_]+)", pad)
+        if m:
+            self._audio(int(m.group(1)), m.group(2), preview=True)
+            return
+        m = re.fullmatch(r"/api/jobs/(\d+)/zip", pad)
+        if m:
+            self._zip(int(m.group(1)))
+            return
+        self._statisch(pad)
+
+    def do_HEAD(self) -> None:  # noqa: N802
+        self.do_GET()
+
+    def do_POST(self) -> None:  # noqa: N802
+        url = urllib.parse.urlsplit(self.path)
+        pad = urllib.parse.unquote(url.path)
+        self._body()  # altijd de body lezen (HTTP/1.1 keep-alive)
+        if pad == "/api/inloggen":
+            self._inloggen()
+            return
+        if pad == "/api/uitloggen":
+            if not self._csrf_ok():
+                self._fout(400, "Ontbrekende CSRF-kopregel.")
+                return
+            OPSLAG.eindig_sessie(self._cookie("stemkast_sessie"))
+            self._json({"ok": True}, extra_headers={
+                "Set-Cookie": "stemkast_sessie=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"})
+            return
+        if not self._csrf_ok():
+            self._fout(400, "Ontbrekende CSRF-kopregel.")
+            return
+        if pad == "/api/jobs":
+            if not self._eist_inlog():
+                return
+            self._upload()
+            return
+        self._fout(404, "Onbekende route.")
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        url = urllib.parse.urlsplit(self.path)
+        pad = urllib.parse.unquote(url.path)
+        self._body()
+        if not self._csrf_ok():
+            self._fout(400, "Ontbrekende CSRF-kopregel.")
+            return
+        if not self._eist_inlog():
+            return
+        m = re.fullmatch(r"/api/jobs/(\d+)", pad)
+        if m:
+            job_id = int(m.group(1))
+            job = OPSLAG.haal(job_id)
+            if not job:
+                self._fout(404, "Nummer niet gevonden.")
+                return
+            OPSLAG.verwijder(job_id)
+            shutil.rmtree(NUMMERS / str(job_id), ignore_errors=True)
+            self._json({"ok": True})
+            return
+        self._fout(404, "Onbekende route.")
+
+    # -- acties ------------------------------------------------------------
+    def _inloggen(self) -> None:
+        if not WACHTWOORD:
+            self._json({"ok": True})
+            return
+        try:
+            velden = json.loads(self._body().decode("utf-8") or "{}")
+        except ValueError:
+            self._fout(400, "Ongeldige aanvraag.")
+            return
+        opgegeven = str(velden.get("wachtwoord", ""))
+        if not hmac.compare_digest(opgegeven.encode(), WACHTWOORD.encode()):
+            time.sleep(0.4)
+            self._fout(401, "Onjuist wachtwoord.")
+            return
+        sleutel = OPSLAG.maak_sessie()
+        beveiligd = (self.headers.get("X-Forwarded-Proto") == "https"
+                    or self.headers.get("CF-Visitor") is not None)
+        koek = f"stemkast_sessie={sleutel}; Path=/; Max-Age={SESSIE_DAGEN*86400}; HttpOnly; SameSite=Lax"
+        if beveiligd:
+            koek += "; Secure"
+        self._json({"ok": True}, extra_headers={"Set-Cookie": koek})
+
+    def _upload(self) -> None:
+        ctype = self.headers.get("Content-Type", "")
+        if "multipart/form-data" not in ctype:
+            self._fout(400, "Verwacht een multipart-upload.")
+            return
+        if int(self.headers.get("Content-Length") or 0) > MAX_UPLOAD:
+            self._fout(413, f"Bestand te groot (max {MAX_UPLOAD // (1024*1024)} MB).")
+            return
+        velden = parse_multipart(self._body(), ctype)
+        bestand = velden.get("bestand")
+        if not bestand:
+            self._fout(400, "Geen audiobestand meegestuurd.")
+            return
+        naam = ""
+        # bestandsnaam uit de content-disposition halen we hier niet meer op; de
+        # client stuurt hem als los veld 'bestandsnaam' mee.
+        try:
+            naam = (velden.get("bestandsnaam") or b"").decode("utf-8", "replace")
+        except Exception:
+            naam = ""
+        naam = Path(naam).name or "nummer.mp3"
+        ext = Path(naam).suffix.lower()
+        if ext not in AUDIO_EXT:
+            self._fout(400, f"Bestandstype '{ext or '?'}' wordt niet ondersteund.")
+            return
+
+        titel = (velden.get("titel") or b"").decode("utf-8", "replace").strip()
+        artiest = (velden.get("artiest") or b"").decode("utf-8", "replace").strip()
+        if not titel and not artiest:
+            artiest, titel = splits_titel(naam)
+
+        plaats = OPSLAG.voeg_toe(titel or "Naamloos", artiest, "", "")
+        job_id = int(plaats)
+        map_ = NUMMERS / str(job_id)
+        map_.mkdir(parents=True, exist_ok=True)
+        origineel = map_ / ("origineel" + (ext or ".mp3"))
+        origineel.write_bytes(bestand)
+
+        model_input = map_ / "input.wav"
+        if ext == ".wav":
+            shutil.copyfile(origineel, model_input)
+        else:
+            if not ffmpeg_naar_wav(origineel, model_input):
+                OPSLAG.werk_bij(job_id, status="fout", melding="Kon het audiobestand niet lezen",
+                                fout="ffmpeg-conversie mislukt")
+                self._fout(400, "Kon het audiobestand niet omzetten (is het geldige audio?).")
+                return
+        OPSLAG.werk_bij(job_id, bestand=str(model_input), origineel=origineel.name,
+                        duur=audio_duur(model_input), status="wacht",
+                        melding="In de wachtrij")
+        self._json({"job": OPSLAG.haal(job_id)}, 201)
+
+    def _job_map(self, job_id: int) -> Path:
+        return NUMMERS / str(job_id)
+
+    def _audio(self, job_id: int, wat: str, preview: bool = False) -> None:
+        job = OPSLAG.haal(job_id)
+        if not job:
+            self._fout(404, "Nummer niet gevonden.")
+            return
+        if wat == "origineel":
+            pad = self._job_map(job_id) / (job["origineel"] or "input.wav")
+            ctype = "application/octet-stream"
+            download = None
+        elif wat in SLOT_NAMEN:
+            if preview:
+                pad = self._job_map(job_id) / "stems_mp3" / f"{wat}.mp3"
+                ctype = "audio/mpeg"
+                download = None
+            else:
+                pad = self._job_map(job_id) / "stems" / f"{wat}.flac"
+                ctype = "audio/flac"
+                download = f"{wat}.flac"
+        else:
+            self._fout(404, "Onbekende stemband.")
+            return
+        if not pad.exists():
+            self._fout(404, "Nog niet beschikbaar.")
+            return
+        self._bestand(pad, ctype, download=download)
+
+    def _zip(self, job_id: int) -> None:
+        job = OPSLAG.haal(job_id)
+        if not job:
+            self._fout(404, "Nummer niet gevonden.")
+            return
+        map_ = self._job_map(job_id)
+        stems_map = map_ / "stems"
+        if not stems_map.exists():
+            self._fout(409, "Er zijn nog geen stembanden om te verpakken.")
+            return
+        doel = map_ / "stembanden.zip"
+        if not doel.exists() or doel.stat().st_mtime < stems_map.stat().st_mtime:
+            basis = veilige_naam(f"{job['artiest']} - {job['titel']}".strip(" -")) or f"nummer-{job_id}"
+            tijdelijk = doel.with_suffix(".tmp")
+            with zipfile.ZipFile(tijdelijk, "w", zipfile.ZIP_STORED) as zf:
+                for item in sorted(stems_map.glob("*.flac")):
+                    zf.write(item, f"{basis}/{item.name}")
+            tijdelijk.replace(doel)
+        self._bestand(doel, "application/zip",
+                      download=f"stembanden-{job_id}.zip")
+
+    def _bestand(self, pad: Path, ctype: str, download: str | None = None) -> None:
+        grootte = pad.stat().st_size
+        begin, eind = 0, grootte - 1
+        bereik = self.headers.get("Range")
+        gedeeltelijk = False
+        if bereik and bereik.startswith("bytes="):
+            stuk = bereik[len("bytes="):].split(",")[0].strip()
+            if "-" in stuk:
+                links, rechts = stuk.split("-", 1)
+                try:
+                    if links:
+                        begin = int(links)
+                        eind = int(rechts) if rechts else grootte - 1
+                    else:
+                        begin = max(0, grootte - int(rechts))
+                        eind = grootte - 1
+                    eind = min(eind, grootte - 1)
+                    gedeeltelijk = begin <= eind
+                except ValueError:
+                    begin, eind, gedeeltelijk = 0, grootte - 1, False
+        lengte = eind - begin + 1
+        self.send_response(206 if gedeeltelijk else 200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(lengte))
+        if gedeeltelijk:
+            self.send_header("Content-Range", f"bytes {begin}-{eind}/{grootte}")
+        if download:
+            self.send_header("Content-Disposition", f'attachment; filename="{download}"')
+        self.end_headers()
+        if self.command == "HEAD":
+            return
+        with open(pad, "rb") as fh:
+            fh.seek(begin)
+            rest = lengte
+            while rest > 0:
+                blok = fh.read(min(65536, rest))
+                if not blok:
+                    break
+                self.wfile.write(blok)
+                rest -= len(blok)
+
+    # -- statisch ----------------------------------------------------------
+    def _statisch(self, pad: str) -> None:
+        if pad == "/" or pad == "":
+            pad = "/index.html"
+        rel = pad.lstrip("/")
+        doel = (PUBLIC / rel).resolve()
+        try:
+            doel.relative_to(PUBLIC)
+        except ValueError:
+            self._fout(403, "Verboden pad.")
+            return
+        if not doel.is_file():
+            self._fout(404, "Niet gevonden.")
+            return
+        ctype = {
+            ".html": "text/html; charset=utf-8",
+            ".js": "text/javascript; charset=utf-8",
+            ".css": "text/css; charset=utf-8",
+            ".svg": "image/svg+xml",
+            ".png": "image/png",
+            ".webmanifest": "application/manifest+json",
+            ".json": "application/json",
+            ".ico": "image/x-icon",
+        }.get(doel.suffix.lower(), "application/octet-stream")
+        kop = {"Cache-Control": "no-cache" if doel.suffix in (".html",) else "public, max-age=3600"}
+        ruw = doel.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(ruw)))
+        for k, v in kop.items():
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(ruw)
+
+
+def lokaal_adres(host: str, poort: int) -> str:
+    if host not in ("0.0.0.0", "::", ""):
+        return f"http://{host}:{poort}"
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None):
+            adres = info[4][0]
+            if not ipaddress.ip_address(adres).is_loopback and ":" not in adres:
+                return f"http://{adres}:{poort}"
+    except (OSError, ValueError):
+        pass
+    return f"http://<server-ip>:{poort}"
+
+
+def main() -> int:
+    global OPSLAG
+    host = os.environ.get("HOST", "0.0.0.0")
+    poort_env = os.environ.get("PORT")
+    poort = STANDAARD_POORT if poort_env is None else int(poort_env)
+
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    NUMMERS.mkdir(parents=True, exist_ok=True)
+    OPSLAG = Opslag(DB_PAD)
+
+    if not CKPT.exists():
+        sys.stderr.write(
+            f"[stemmenkast] Let op: checkpoint niet gevonden op {CKPT}.\n"
+            f"              Haal het op met: scripts/fetch-model.sh\n")
+
+    werknemer = Werknemer()
+    werknemer.start()
+
+    server = ThreadingHTTPServer((host, poort), Afhandelaar)
+    server.daemon_threads = True
+    adres = lokaal_adres(host, server.server_address[1])
+    print(f"Stemmenkast {VERSIE} draait op {adres} (poort {server.server_address[1]})", flush=True)
+    print(f"  data:       {DATA_DIR}", flush=True)
+    print(f"  checkpoint: {CKPT}", flush=True)
+    if not WACHTWOORD:
+        print("  wachtwoord: niet ingesteld -- toevoegen/verwijderen is open", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        werknemer.stop()
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

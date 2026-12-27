@@ -1,0 +1,704 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Stemmenkast · 12 stembanden uit elk nummer</title>
+<meta name="theme-color" content="#0e1116">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<style>
+  :root{
+    --bg:#0e1116; --bg2:#0b0e12; --paneel:#151a21; --paneel2:#1b2029;
+    --lijn:#252c37; --lijn2:#323b48;
+    --tekst:#e8eef6; --dim:#93a1b3; --dim2:#6b7889;
+    --accent:#4ea1ff; --accent2:#2f7fe0;
+    --groen:#3ecf8e; --rood:#ff6b6b; --amber:#f5b642;
+    --hoogte:40px; --hoogte-klein:30px; --radius:12px; --radius-klein:8px;
+    --schaduw:0 10px 30px rgba(0,0,0,.35);
+    --font:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Inter,Helvetica,Arial,sans-serif;
+    --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{background:var(--bg);color:var(--tekst);font-family:var(--font);font-size:15px;line-height:1.5;
+       -webkit-font-smoothing:antialiased;min-height:100vh}
+  a{color:var(--accent);text-decoration:none}
+  h1,h2,h3{margin:0;font-weight:650;letter-spacing:-.01em}
+  button,input,select{font-family:inherit;font-size:15px}
+
+  header.kop{position:sticky;top:0;z-index:30;display:flex;align-items:center;gap:14px;
+    padding:12px 20px;background:rgba(14,17,22,.86);backdrop-filter:blur(10px);
+    border-bottom:1px solid var(--lijn)}
+  .merk{display:flex;align-items:center;gap:11px;min-width:0}
+  .merk svg{width:30px;height:30px;flex:none;color:var(--accent)}
+  .merk .t{font-size:18px;font-weight:700;white-space:nowrap}
+  .merk .s{color:var(--dim);font-size:12.5px;white-space:nowrap}
+  .kop .vul{flex:1}
+  .versie{color:var(--dim2);font-size:12px;font-family:var(--mono)}
+
+  .tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;
+    padding:10px 20px 0;max-width:1180px;margin:0 auto;width:100%}
+  .tab{display:flex;align-items:center;justify-content:center;gap:8px;min-height:44px;
+    background:var(--paneel);border:1px solid var(--lijn);border-radius:10px;color:var(--dim);
+    cursor:pointer;font-weight:600}
+  .tab svg{width:18px;height:18px;flex:none}
+  .tab:hover{color:var(--tekst);border-color:var(--lijn2)}
+  .tab.actief{color:#fff;background:linear-gradient(180deg,var(--paneel2),var(--paneel));
+    border-color:var(--accent);box-shadow:inset 0 0 0 1px rgba(78,161,255,.35)}
+  .tab.actief svg{color:var(--accent)}
+
+  main{max-width:1180px;margin:0 auto;padding:18px 20px calc(48px + env(safe-area-inset-bottom))}
+  .pagina{display:none}
+  .pagina.actief{display:block}
+
+  .kaart{background:var(--paneel);border:1px solid var(--lijn);border-radius:var(--radius);
+    padding:18px;box-shadow:var(--schaduw)}
+  .kaart + .kaart{margin-top:16px}
+  .kaart h3{font-size:13px;text-transform:uppercase;letter-spacing:.09em;color:var(--dim);
+    border-bottom:1px solid var(--lijn);padding-bottom:9px;margin-bottom:15px}
+
+  label{display:block;font-size:12.5px;color:var(--dim);margin:0 0 6px;font-weight:600}
+  .veld{width:100%;min-height:var(--hoogte);background:var(--bg2);color:var(--tekst);
+    border:1px solid var(--lijn2);border-radius:var(--radius-klein);padding:9px 12px}
+  .veld:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px rgba(78,161,255,.18)}
+  .rij{display:flex;gap:14px;flex-wrap:wrap}
+  .rij > div{flex:1;min-width:200px}
+
+  .knop{display:inline-flex;align-items:center;justify-content:center;gap:8px;
+    min-height:var(--hoogte);padding:0 18px;border-radius:var(--radius-klein);cursor:pointer;
+    border:1px solid var(--lijn2);background:var(--paneel2);color:var(--tekst);font-weight:600}
+  .knop svg{width:17px;height:17px}
+  .knop:hover{border-color:var(--dim)}
+  .knop.primair{background:linear-gradient(180deg,var(--accent),var(--accent2));border-color:transparent;color:#fff}
+  .knop.primair:hover{filter:brightness(1.07)}
+  .knop[disabled]{opacity:.45;cursor:not-allowed}
+  .knop.mini{min-height:var(--hoogte-klein);padding:0 11px;font-size:13px}
+  .knop.vol{width:100%}
+
+  .drop{border:1.6px dashed var(--lijn2);border-radius:var(--radius);padding:30px 20px;text-align:center;
+    background:var(--bg2);cursor:pointer;transition:border-color .15s,background .15s}
+  .drop:hover,.drop.over{border-color:var(--accent);background:rgba(78,161,255,.06)}
+  .drop svg{width:36px;height:36px;color:var(--dim);margin-bottom:8px}
+  .drop .g{color:var(--dim);font-size:13px}
+  .drop .bestand{color:var(--accent);font-weight:650}
+
+  .chips{display:flex;flex-wrap:wrap;gap:7px;margin-top:4px}
+  .chip{display:inline-flex;align-items:center;gap:7px;background:var(--bg2);border:1px solid var(--lijn);
+    border-radius:999px;padding:5px 11px 5px 8px;font-size:12.5px;color:var(--dim)}
+  .chip .stip{width:9px;height:9px;border-radius:50%;flex:none}
+
+  .balk{height:7px;background:var(--bg2);border-radius:999px;overflow:hidden;border:1px solid var(--lijn)}
+  .balk > i{display:block;height:100%;background:linear-gradient(90deg,var(--accent),#7cc4ff);
+    width:0%;transition:width .4s ease;border-radius:999px}
+  .balk.klaar > i{background:linear-gradient(90deg,var(--groen),#7ee6b4)}
+
+  .status{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600}
+  .status .punt{width:8px;height:8px;border-radius:50%;background:var(--dim2)}
+  .status.wacht .punt{background:var(--amber)}
+  .status.bezig .punt{background:var(--accent);animation:puls 1.1s infinite}
+  .status.klaar{color:var(--groen)} .status.klaar .punt{background:var(--groen)}
+  .status.fout{color:var(--rood)} .status.fout .punt{background:var(--rood)}
+  @keyframes puls{0%,100%{opacity:1}50%{opacity:.35}}
+
+  .lijst{display:grid;gap:12px}
+  .nummer{display:flex;align-items:center;gap:15px;background:var(--paneel);border:1px solid var(--lijn);
+    border-radius:var(--radius);padding:14px 16px;cursor:pointer;transition:border-color .15s}
+  .nummer:hover{border-color:var(--accent)}
+  .nummer .disc{width:44px;height:44px;border-radius:10px;flex:none;display:grid;place-items:center;
+    background:linear-gradient(150deg,#223046,#151a21);color:var(--accent);border:1px solid var(--lijn2)}
+  .nummer .disc svg{width:22px;height:22px}
+  .nummer .info{flex:1;min-width:0}
+  .nummer .info .t{font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .nummer .info .m{color:var(--dim);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .nummer .voort{width:150px;flex:none;text-align:right}
+  .leeg{text-align:center;color:var(--dim);padding:44px 20px}
+  .leeg svg{width:40px;height:40px;opacity:.5;margin-bottom:10px}
+
+  .transport{display:flex;align-items:center;gap:14px;flex-wrap:wrap;background:var(--paneel);
+    border:1px solid var(--lijn);border-radius:var(--radius);padding:14px 16px;position:sticky;top:64px;z-index:20;
+    box-shadow:var(--schaduw)}
+  .tp-knoppen{display:flex;gap:8px}
+  .rond{width:46px;height:46px;border-radius:50%;display:grid;place-items:center;border:1px solid var(--lijn2);
+    background:var(--paneel2);color:var(--tekst);cursor:pointer}
+  .rond svg{width:20px;height:20px}
+  .rond.primair{background:linear-gradient(180deg,var(--accent),var(--accent2));border-color:transparent;color:#fff}
+  .tijd{font-family:var(--mono);font-size:13px;color:var(--dim);white-space:nowrap}
+  .tijd b{color:var(--tekst)}
+  input[type=range].schuif{-webkit-appearance:none;appearance:none;height:6px;border-radius:4px;background:var(--lijn2);outline:none}
+  input[type=range].schuif::-webkit-slider-thumb{-webkit-appearance:none;width:16px;height:16px;border-radius:50%;
+    background:#fff;border:3px solid var(--accent);cursor:pointer}
+  input[type=range].schuif::-moz-range-thumb{width:14px;height:14px;border-radius:50%;background:#fff;border:3px solid var(--accent);cursor:pointer}
+  #zoek{flex:1;min-width:150px}
+  .tp-rechts{display:flex;align-items:center;gap:12px;margin-left:auto}
+
+  .kanalen{display:grid;grid-template-columns:repeat(auto-fill,minmax(206px,1fr));gap:12px;margin-top:16px}
+  .kanaal{background:var(--paneel);border:1px solid var(--lijn);border-radius:var(--radius);
+    overflow:hidden;display:flex;flex-direction:column}
+  .kanaal .kop{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--lijn)}
+  .kanaal .kop .stip{width:10px;height:10px;border-radius:50%;flex:none}
+  .kanaal .kop .nm{font-weight:650;font-size:13.5px;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .kanaal .binnen{padding:12px;display:flex;flex-direction:column;gap:11px;flex:1}
+  .ms{display:flex;gap:7px}
+  .ms button{flex:1;min-height:30px;border-radius:7px;border:1px solid var(--lijn2);background:var(--bg2);
+    color:var(--dim);font-weight:700;font-size:12px;cursor:pointer;letter-spacing:.04em}
+  .ms button.m.aan{background:rgba(255,107,107,.18);color:var(--rood);border-color:var(--rood)}
+  .ms button.s.aan{background:rgba(245,182,66,.18);color:var(--amber);border-color:var(--amber)}
+  .meter{height:5px;background:var(--bg2);border-radius:3px;overflow:hidden;border:1px solid var(--lijn)}
+  .meter > i{display:block;height:100%;width:0%;background:var(--groen);transition:width .07s linear}
+  .kanaal .dl{display:flex;align-items:center;justify-content:center;gap:6px;font-size:12px;color:var(--dim);
+    border-top:1px solid var(--lijn);padding:8px;cursor:pointer}
+  .kanaal .dl:hover{color:var(--accent)}
+  .kanaal .dl svg{width:14px;height:14px}
+  .kanaal.stil{opacity:.5}
+
+  .meester{display:flex;align-items:center;gap:14px;background:var(--paneel2);border:1px solid var(--lijn2);
+    border-radius:var(--radius);padding:13px 16px;margin-top:16px;flex-wrap:wrap}
+
+  .speler-audio{display:none}
+
+  .meld{position:fixed;left:50%;bottom:26px;transform:translate(-50%,20px);background:var(--paneel2);
+    border:1px solid var(--lijn2);border-radius:999px;padding:10px 20px;box-shadow:var(--schaduw);
+    opacity:0;pointer-events:none;transition:.2s;z-index:60;font-weight:600;font-size:13.5px}
+  .meld.zicht{opacity:1;transform:translate(-50%,0)}
+  .meld.fout{border-color:var(--rood);color:#ffb3b3}
+
+  .hint{display:flex;gap:10px;align-items:flex-start;background:rgba(245,182,66,.08);
+    border:1px solid rgba(245,182,66,.35);border-radius:var(--radius-klein);padding:11px 13px;
+    color:#f0d9a8;font-size:13px;margin-top:14px}
+  .hint svg{width:17px;height:17px;flex:none;color:var(--amber);margin-top:1px}
+
+  footer{max-width:1180px;margin:0 auto;padding:0 20px 40px;color:var(--dim2);font-size:12px}
+  footer a{color:var(--dim)}
+
+  @media (max-width:640px){
+    .merk .s{display:none}
+    .nummer .voort{width:96px}
+    main{padding:14px 14px calc(40px + env(safe-area-inset-bottom))}
+    .tabs{padding:10px 14px 0}
+    .tab{gap:6px;font-size:13px;padding:0 6px}
+    header.kop{padding:10px 14px;gap:10px}
+    .transport{top:58px}
+    .tp-rechts{width:100%;margin-left:0;justify-content:space-between}
+    .kanalen{grid-template-columns:1fr 1fr;gap:9px}
+    .kanaal .kop{padding:8px 10px}
+    .kanaal .binnen{padding:9px}
+  }
+  @media (max-width:420px){ .kanalen{grid-template-columns:1fr} }
+</style>
+</head>
+<body>
+<header class="kop">
+  <div class="merk">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+      <path d="M4 10v4M8 6v12M12 3v18M16 7v10M20 11v2"/>
+    </svg>
+    <div>
+      <div class="t">Stemmenkast</div>
+      <div class="s">12 stembanden uit elk nummer</div>
+    </div>
+  </div>
+  <div class="vul"></div>
+  <span class="versie" id="versie"></span>
+  <button class="knop mini" id="beheer-knop" hidden></button>
+</header>
+
+<nav class="tabs">
+  <button class="tab actief" data-tab="toevoegen">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+    Toevoegen</button>
+  <button class="tab" data-tab="nummers">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+    Mijn nummers</button>
+  <button class="tab" data-tab="mengpaneel">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 4v16M12 4v16M18 4v16"/><circle cx="6" cy="9" r="2"/><circle cx="12" cy="15" r="2"/><circle cx="18" cy="8" r="2"/></svg>
+    Mengpaneel</button>
+</nav>
+
+<main>
+  <section class="pagina actief" id="pagina-toevoegen">
+    <div class="kaart">
+      <h3>Nummer toevoegen</h3>
+      <div class="drop" id="drop">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M12 16V4m0 0L7 9m5-5l5 5"/><path d="M4 17v1a3 3 0 003 3h10a3 3 0 003-3v-1"/></svg>
+        <div id="drop-tekst"><b>Sleep een audiobestand hierheen</b> of klik om te kiezen</div>
+        <div class="g">MP3 · WAV · FLAC · OGG · M4A · maximaal <span id="max-mb">200</span> MB</div>
+      </div>
+      <input type="file" id="bestand" accept="audio/*" hidden>
+      <div style="height:16px"></div>
+      <div class="rij">
+        <div><label for="titel">Titel</label><input class="veld" id="titel" placeholder="Automatisch uit de bestandsnaam"></div>
+        <div><label for="artiest">Artiest</label><input class="veld" id="artiest" placeholder="Optioneel"></div>
+      </div>
+      <div style="height:16px"></div>
+      <div class="balk" id="upload-balk" hidden><i></i></div>
+      <div style="height:16px"></div>
+      <button class="knop primair vol" id="start" disabled>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12l5 5L20 6"/></svg>
+        <span id="start-txt">Kies eerst een bestand</span>
+      </button>
+      <div id="hint-login"></div>
+    </div>
+    <div class="kaart">
+      <h3>Wat er wordt gescheiden</h3>
+      <p style="color:var(--dim);margin:0 0 12px;font-size:13.5px">Elk nummer wordt in één keer in twaalf instrumentgroepen gesplitst.</p>
+      <div class="chips" id="stemplaats"></div>
+    </div>
+  </section>
+
+  <section class="pagina" id="pagina-nummers">
+    <div class="kaart">
+      <h3>Mijn nummers</h3>
+      <div class="lijst" id="nummers-lijst"><div class="leeg">Laden…</div></div>
+    </div>
+  </section>
+
+  <section class="pagina" id="pagina-mengpaneel">
+    <div id="mixer-kop"></div>
+    <div id="mixer-inhoud"></div>
+  </section>
+</main>
+
+<footer>
+  Stemmenkast draait volledig op deze machine. Scheiding gebeurt met
+  <a href="https://github.com/facebookresearch/DeFormer" target="_blank" rel="noopener">DeFormer</a>
+  (Meta FAIR &amp; Hebrew University), 12 stembanden, licentie CC-BY-NC 4.0.
+</footer>
+
+<div class="meld" id="meld"></div>
+
+<script>
+"use strict";
+const $ = (s, r=document) => r.querySelector(s);
+const $$ = (s, r=document) => Array.from(r.querySelectorAll(s));
+const esc = (s) => String(s==null?"":s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const mmss = (s) => {
+  s = Math.max(0, Math.floor(Number(s) || 0));
+  return Math.floor(s/60) + ":" + String(s%60).padStart(2, "0");
+};
+
+const STEM_KLEUREN = {
+  drums:"#4ea1ff", bass:"#7c6bff", vocals:"#ff6b9d", piano:"#3ecf8e",
+  ac_guitar:"#f5b642", e_guitar:"#ff9640", wind:"#54d0d6", pitched_perc:"#c9a227",
+  keys:"#a06bff", sitar:"#ff7a5c", sfx:"#8b98a9", strings:"#5ec8ff"
+};
+
+const STAAT = { stems: [], jobs: [], actiefId: null, ingelogd: true, wachtwoordVereist: false };
+let MIX = null;
+let mixTimer = null;
+let nummerTimer = null;
+
+// ---------- meldingen ----------
+let meldTimer = null;
+function meld(tekst, isFout) {
+  const el = $("#meld");
+  el.textContent = tekst;
+  el.classList.toggle("fout", !!isFout);
+  el.classList.add("zicht");
+  clearTimeout(meldTimer);
+  meldTimer = setTimeout(() => el.classList.remove("zicht"), 3400);
+}
+
+// ---------- API ----------
+async function api(pad, opties) {
+  opties = opties || {};
+  opties.headers = Object.assign({ "X-Stemmenkast": "1" }, opties.headers || {});
+  const r = await fetch(pad, opties);
+  let data = null;
+  try { data = await r.json(); } catch (e) { data = null; }
+  if (!r.ok) {
+    throw new Error((data && (data.fout || data.melding)) || ("Fout " + r.status));
+  }
+  return data;
+}
+
+// ---------- tabbladen ----------
+function toonTab(naam) {
+  $$(".tab").forEach(t => t.classList.toggle("actief", t.dataset.tab === naam));
+  $$(".pagina").forEach(p => p.classList.toggle("actief", p.id === "pagina-" + naam));
+  if (naam === "nummers") laadNummers();
+  if (naam === "mengpaneel") tekenMixer();
+}
+$$(".tab").forEach(t => t.addEventListener("click", () => toonTab(t.dataset.tab)));
+
+// ---------- stemplaats ----------
+function tekenStemplaats() {
+  $("#stemplaats").innerHTML = STAAT.stems.map(s =>
+    '<span class="chip"><span class="stip" style="background:' + (STEM_KLEUREN[s.slot]||"#888") + '"></span>' + esc(s.naam) + '</span>'
+  ).join("");
+}
+
+// ---------- upload ----------
+let gekozenBestand = null;
+const drop = $("#drop"), bestandVeld = $("#bestand");
+drop.addEventListener("click", () => bestandVeld.click());
+drop.addEventListener("dragover", e => { e.preventDefault(); drop.classList.add("over"); });
+drop.addEventListener("dragleave", () => drop.classList.remove("over"));
+drop.addEventListener("drop", e => {
+  e.preventDefault(); drop.classList.remove("over");
+  if (e.dataTransfer.files.length) kiesBestand(e.dataTransfer.files[0]);
+});
+bestandVeld.addEventListener("change", () => { if (bestandVeld.files.length) kiesBestand(bestandVeld.files[0]); });
+
+function kiesBestand(f) {
+  gekozenBestand = f;
+  $("#drop-tekst").innerHTML = 'Gekozen: <span class="bestand">' + esc(f.name) + "</span> · " + (f.size/1048576).toFixed(1) + " MB";
+  $("#start").disabled = false;
+  $("#start-txt").textContent = "Scheiden in 12 stembanden";
+}
+$("#start").addEventListener("click", upload);
+
+function upload() {
+  if (!gekozenBestand) return;
+  const fd = new FormData();
+  fd.append("bestand", gekozenBestand, gekozenBestand.name);
+  fd.append("bestandsnaam", gekozenBestand.name);
+  fd.append("titel", $("#titel").value.trim());
+  fd.append("artiest", $("#artiest").value.trim());
+  const xhr = new XMLHttpRequest();
+  xhr.open("POST", "/api/jobs");
+  xhr.setRequestHeader("X-Stemmenkast", "1");
+  const balk = $("#upload-balk"); balk.hidden = false; balk.classList.remove("klaar");
+  const knop = $("#start"); knop.disabled = true;
+  xhr.upload.onprogress = e => {
+    if (e.lengthComputable) {
+      const p = Math.round(100*e.loaded/e.total);
+      balk.querySelector("i").style.width = p + "%";
+      $("#start-txt").textContent = "Uploaden… " + p + "%";
+    }
+  };
+  xhr.onload = async () => {
+    if (xhr.status >= 200 && xhr.status < 300) {
+      balk.querySelector("i").style.width = "100%";
+      balk.classList.add("klaar");
+      let data = null; try { data = JSON.parse(xhr.responseText); } catch (e) {}
+      meld("Toegevoegd — scheiding gestart");
+      $("#titel").value = ""; $("#artiest").value = "";
+      $("#drop-tekst").innerHTML = "<b>Sleep een audiobestand hierheen</b> of klik om te kiezen";
+      gekozenBestand = null;
+      $("#start-txt").textContent = "Kies eerst een bestand";
+      knop.disabled = true;
+      setTimeout(() => { balk.hidden = true; balk.querySelector("i").style.width = "0%"; }, 900);
+      await laadNummers();
+      toonTab("nummers");
+      if (data && data.job) openMixer(data.job.id);
+    } else {
+      let b = "Upload mislukt";
+      try { b = JSON.parse(xhr.responseText).fout || b; } catch (e) {}
+      meld(b, true);
+      knop.disabled = false;
+      $("#start-txt").textContent = "Scheiden in 12 stembanden";
+      balk.hidden = true;
+    }
+  };
+  xhr.onerror = () => { meld("Netwerkfout bij uploaden", true); knop.disabled = false; balk.hidden = true; };
+  xhr.send(fd);
+}
+
+// ---------- nummers ----------
+async function laadNummers() {
+  try {
+    const data = await api("/api/jobs");
+    STAAT.jobs = data.jobs || [];
+  } catch (e) { meld(e.message, true); return; }
+  tekenNummers();
+}
+function statusLabel(j) {
+  if (j.status === "klaar") return "Klaar · " + mmss(j.duur) + (j.seconden ? " · gescheiden in " + mmss(j.seconden) : "");
+  if (j.status === "fout") return j.fout || "Mislukt";
+  if (j.status === "bezig") return j.melding || "Bezig";
+  return "In de wachtrij";
+}
+function tekenNummers() {
+  const el = $("#nummers-lijst");
+  if (!STAAT.jobs.length) {
+    el.innerHTML = '<div class="leeg">' +
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/></svg>' +
+      '<div>Nog geen nummers. Voeg er een toe op het tabblad <b>Toevoegen</b>.</div></div>';
+    return;
+  }
+  el.innerHTML = STAAT.jobs.map(j => {
+    const voort = (j.status === "bezig" || j.status === "klaar")
+      ? '<div class="balk ' + (j.status === "klaar" ? "klaar" : "") + '" style="margin-bottom:7px"><i style="width:' + j.procent + '%"></i></div>'
+      : "";
+    return '<div class="nummer" data-id="' + j.id + '">' +
+      '<div class="disc"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.4"/></svg></div>' +
+      '<div class="info">' +
+        '<div class="t">' + esc(j.titel || "Naamloos") + '</div>' +
+        '<div class="m">' + esc(j.artiest || "Onbekende artiest") + (j.duur ? " · " + mmss(j.duur) : "") + '</div>' +
+      '</div>' +
+      '<div class="voort">' + voort +
+        '<span class="status ' + j.status + '"><span class="punt"></span>' + esc(statusLabel(j)) + '</span>' +
+      '</div></div>';
+  }).join("");
+  $$("#nummers-lijst .nummer").forEach(n =>
+    n.addEventListener("click", () => openMixer(parseInt(n.dataset.id, 10))));
+}
+function startNummerTimer() {
+  clearInterval(nummerTimer);
+  nummerTimer = setInterval(() => {
+    if (!$("#pagina-nummers").classList.contains("actief")) return;
+    laadNummers();
+  }, 3000);
+}
+
+// ---------- mengpaneel ----------
+function openMixer(id) {
+  STAAT.actiefId = id;
+  toonTab("mengpaneel");
+}
+async function tekenMixer() {
+  const id = STAAT.actiefId;
+  if (!id) {
+    stopMixer();
+    $("#mixer-kop").innerHTML = "";
+    $("#mixer-inhoud").innerHTML = '<div class="kaart"><div class="leeg">' +
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M6 4v16M12 4v16M18 4v16"/></svg>' +
+      '<div>Kies een nummer op het tabblad <b>Mijn nummers</b> om het mengpaneel te openen.</div></div></div>';
+    return;
+  }
+  let data;
+  try { data = await api("/api/jobs/" + id); }
+  catch (e) { meld(e.message, true); return; }
+  if (STAAT.actiefId !== id) return;
+  const j = data.job;
+  if (j.status !== "klaar") {
+    $("#mixer-kop").innerHTML = "";
+    $("#mixer-inhoud").innerHTML = '<div class="kaart"><h3>' + esc(j.titel) + '</h3>' +
+      '<div class="balk" style="margin-bottom:12px"><i style="width:' + j.procent + '%"></i></div>' +
+      '<div class="status ' + j.status + '"><span class="punt"></span>' + esc(statusLabel(j)) + '</div>' +
+      '<div style="color:var(--dim);font-size:13px;margin-top:12px">Het mengpaneel verschijnt zodra de scheiding klaar is. Op een machine zonder videokaart duurt dat een paar minuten per nummer.</div></div>';
+    return;
+  }
+  stopMixer();
+  const stems = (j.stems && j.stems.length) ? j.stems : STAAT.stems;
+  const kanalen = stems.map(s => {
+    const kleur = STEM_KLEUREN[s.slot] || "#888";
+    return '<div class="kanaal" data-slot="' + s.slot + '">' +
+      '<div class="kop"><span class="stip" style="background:' + kleur + '"></span><span class="nm">' + esc(s.naam) + '</span></div>' +
+      '<div class="binnen">' +
+        '<div class="ms"><button class="m" data-actie="mute" title="Stil">M</button>' +
+        '<button class="s" data-actie="solo" title="Alleen">S</button></div>' +
+        '<input type="range" class="vol schuif" min="0" max="100" value="80" title="Volume">' +
+        '<div class="meter"><i></i></div>' +
+      '</div>' +
+      '<div class="dl" data-actie="download" title="Download deze stemband (FLAC)">' +
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 4v11m0 0l-4-4m4 4l4-4"/><path d="M5 19h14"/></svg>Download</div>' +
+      '<audio class="speler-audio" preload="auto" crossorigin="anonymous" src="/api/jobs/' + j.id + '/preview/' + s.slot + '"></audio>' +
+      '</div>';
+  }).join("");
+  $("#mixer-kop").innerHTML = '<div class="transport">' +
+    '<div class="tp-knoppen">' +
+      '<button class="rond primair" id="play" title="Afspelen"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 5l12 7-12 7z"/></svg></button>' +
+      '<button class="rond" id="stop" title="Stoppen"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg></button>' +
+    '</div>' +
+    '<span class="tijd" id="tijd"><b>0:00</b> / ' + mmss(j.duur) + '</span>' +
+    '<input type="range" class="schuif" id="zoek" min="0" max="1000" value="0">' +
+    '<div class="tp-rechts">' +
+      '<a class="knop mini" href="/api/jobs/' + j.id + '/zip" download>Alle stembanden (zip)</a>' +
+    '</div></div>' +
+  '<div class="kaart" style="margin-top:16px">' +
+    '<h3>' + esc(j.titel) + (j.artiest ? " · " + esc(j.artiest) : "") + " — " + stems.length + " stembanden</h3>" +
+    '<div class="kanalen">' + kanalen + '</div>' +
+    '<div class="meester"><span style="color:var(--dim);font-size:13px">Meester</span>' +
+      '<input type="range" class="schuif" id="meester-vol" min="0" max="100" value="85" style="flex:1;min-width:140px">' +
+      '<a class="knop mini" href="/api/jobs/' + j.id + '/audio/origineel" target="_blank" rel="noopener">Origineel beluisteren</a>' +
+    '</div></div>';
+
+  startMixer(j, stems);
+}
+
+function stopMixer() {
+  clearInterval(mixTimer); mixTimer = null;
+  if (MIX && MIX.ctx && MIX.ctx.state !== "closed") { try { MIX.ctx.close(); } catch (e) {} }
+  MIX = null;
+}
+
+function startMixer(job, stems) {
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const meester = ctx.createGain();
+  meester.gain.value = 0.85 * ((+$("#meester-vol").value) / 100);
+  meester.connect(ctx.destination);
+  MIX = { ctx, meester, jobId: job.id, kanalen: {}, buffer: null, bronnen: [], speelt: false,
+          offset: 0, startOp: 0, duur: job.duur || 0, ref: null };
+
+  $$("#mixer-inhoud .kanaal").forEach(k => {
+    const slot = k.dataset.slot;
+    const el = k.querySelector("audio");
+    const gain = ctx.createGain();
+    const anal = ctx.createAnalyser();
+    anal.fftSize = 256;
+    const bron = ctx.createMediaElementSource(el);
+    bron.connect(gain); gain.connect(anal); anal.connect(meester);
+    const kanaal = { slot, el, gain, anal, volume: 0.8, stil: false, solo: false, klaar: false };
+    MIX.kanalen[slot] = kanaal;
+    if (!MIX.ref) MIX.ref = el;
+    el.addEventListener("loadedmetadata", () => { kanaal.klaar = true; if (el.duration && el.duration > MIX.duur) MIX.duur = el.duration; });
+    el.addEventListener("ended", () => { if (MIX && alleKlaar()) stopAlles(); });
+
+    k.querySelector('[data-actie="mute"]').addEventListener("click", e => {
+      kanaal.stil = !kanaal.stil;
+      e.currentTarget.classList.toggle("aan", kanaal.stil);
+      k.classList.toggle("stil", kanaal.stil);
+      pasVersterkingToe();
+    });
+    k.querySelector('[data-actie="solo"]').addEventListener("click", e => {
+      kanaal.solo = !kanaal.solo;
+      e.currentTarget.classList.toggle("aan", kanaal.solo);
+      pasVersterkingToe();
+    });
+    k.querySelector(".vol").addEventListener("input", e => {
+      kanaal.volume = (+e.target.value) / 100;
+      pasVersterkingToe();
+    });
+    k.querySelector('[data-actie="download"]').addEventListener("click", () => {
+      window.location.href = "/api/jobs/" + job.id + "/audio/" + slot;
+    });
+  });
+
+  $("#play").addEventListener("click", wisselAfspelen);
+  $("#stop").addEventListener("click", stopAlles);
+  $("#zoek").addEventListener("input", () => {
+    const doel = ((+$("#zoek").value) / 1000) * MIX.duur;
+    const was = MIX.speelt;
+    MIX.offset = doel;
+    if (was) { startBronnen(); } else { zetTijd(doel); }
+  });
+  $("#meester-vol").addEventListener("input", e => { meester.gain.value = 0.85 * ((+e.target.value) / 100); });
+
+  pasVersterkingToe();
+  startMeters();
+}
+
+function alleKlaar() {
+  if (!MIX) return false;
+  return Object.values(MIX.kanalen).every(k => !k.el.duration || k.el.ended || k.el.paused);
+}
+function pasVersterkingToe() {
+  if (!MIX) return;
+  const iemandSolo = Object.values(MIX.kanalen).some(k => k.solo);
+  Object.values(MIX.kanalen).forEach(k => {
+    const hoorbaar = !k.stil && (!iemandSolo || k.solo);
+    k.gain.gain.value = hoorbaar ? k.volume : 0;
+  });
+}
+function zetTijd(t) {
+  $("#tijd").innerHTML = "<b>" + mmss(t) + "</b> / " + mmss(MIX.duur);
+  $("#zoek").value = Math.round(1000 * t / Math.max(MIX.duur, 0.001));
+}
+function wisselAfspelen() {
+  if (!MIX) return;
+  if (MIX.speelt) pauzeer(); else speel();
+}
+function speel() {
+  if (!MIX) return;
+  if (MIX.ctx.state === "suspended") MIX.ctx.resume();
+  startBronnen();
+  MIX.speelt = true;
+  MIX.startOp = MIX.ctx.currentTime;
+  $("#play").innerHTML = '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>';
+  clearInterval(mixTimer);
+  mixTimer = setInterval(kloktik, 150);
+}
+function startBronnen() {
+  Object.values(MIX.kanalen).forEach(k => {
+    try { k.el.currentTime = MIX.offset; k.el.play().catch(() => {}); } catch (e) {}
+  });
+}
+function pauzeer() {
+  if (!MIX) return;
+  MIX.offset = huidigeTijd();
+  Object.values(MIX.kanalen).forEach(k => k.el.pause());
+  MIX.speelt = false;
+  clearInterval(mixTimer); mixTimer = null;
+  $("#play").innerHTML = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 5l12 7-12 7z"/></svg>';
+}
+function stopAlles() {
+  if (!MIX) return;
+  Object.values(MIX.kanalen).forEach(k => { k.el.pause(); try { k.el.currentTime = 0; } catch (e) {} });
+  MIX.speelt = false; MIX.offset = 0;
+  clearInterval(mixTimer); mixTimer = null;
+  $("#play").innerHTML = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 5l12 7-12 7z"/></svg>';
+  zetTijd(0);
+}
+function huidigeTijd() {
+  if (!MIX) return 0;
+  if (MIX.speelt && MIX.ref) return Math.min(MIX.duur, MIX.ref.currentTime);
+  return MIX.offset;
+}
+function kloktik() {
+  if (!MIX || !MIX.speelt) return;
+  const t = huidigeTijd();
+  zetTijd(t);
+  // drift rechtzetten: alles volgt de referentiespeler
+  if (MIX.ref) {
+    Object.values(MIX.kanalen).forEach(k => {
+      if (Math.abs(k.el.currentTime - MIX.ref.currentTime) > 0.09) {
+        try { k.el.currentTime = MIX.ref.currentTime; } catch (e) {}
+      }
+    });
+  }
+  if (t >= MIX.duur - 0.05) stopAlles();
+}
+function startMeters() {
+  function tik() {
+    if (!MIX) return;
+    Object.values(MIX.kanalen).forEach(k => {
+      const arr = new Uint8Array(k.anal.frequencyBinCount);
+      k.anal.getByteFrequencyData(arr);
+      let s = 0; for (let i = 0; i < arr.length; i++) s += arr[i];
+      const pct = MIX.speelt ? Math.min(100, (s / arr.length) * 1.4) : 0;
+      const m = k.el.parentElement.querySelector(".meter > i");
+      if (m) {
+        m.style.width = pct + "%";
+        m.style.background = pct > 82 ? "var(--rood)" : pct > 60 ? "var(--amber)" : "var(--groen)";
+      }
+    });
+    requestAnimationFrame(tik);
+  }
+  requestAnimationFrame(tik);
+}
+
+// ---------- beheer ----------
+async function laadSessie() {
+  try {
+    const data = await api("/api/stems");
+    STAAT.stems = data.stems || [];
+    STAAT.wachtwoordVereist = !!data.wachtwoordVereist;
+    STAAT.ingelogd = !!data.ingelogd;
+    $("#versie").textContent = "v" + data.versie;
+  } catch (e) { meld("Kon de app niet laden", true); return; }
+  tekenStemplaats();
+  werkBeheerBij();
+}
+function werkBeheerBij() {
+  const knop = $("#beheer-knop");
+  if (!STAAT.wachtwoordVereist) { knop.hidden = true; $("#hint-login").innerHTML = ""; return; }
+  knop.hidden = false;
+  knop.textContent = STAAT.ingelogd ? "Uitloggen" : "Inloggen";
+  knop.onclick = STAAT.ingelogd ? uitloggen : inloggen;
+  $("#hint-login").innerHTML = STAAT.ingelogd ? "" :
+    '<div class="hint"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/></svg><div>Toevoegen en verwijderen kan alleen als beheerder. Klik rechtsboven op <b>Inloggen</b>.</div></div>';
+}
+function inloggen() {
+  const w = window.prompt("Wachtwoord van de beheerder:");
+  if (!w) return;
+  fetch("/api/inloggen", { method: "POST", headers: { "Content-Type": "application/json", "X-Stemmenkast": "1" }, body: JSON.stringify({ wachtwoord: w }) })
+    .then(r => r.ok ? r.json() : Promise.reject(new Error("Onjuist wachtwoord")))
+    .then(() => { STAAT.ingelogd = true; werkBeheerBij(); meld("Ingelogd"); })
+    .catch(e => meld(e.message, true));
+}
+function uitloggen() {
+  fetch("/api/uitloggen", { method: "POST", headers: { "X-Stemmenkast": "1" } })
+    .then(() => { STAAT.ingelogd = false; werkBeheerBij(); meld("Uitgelogd"); });
+}
+
+// ---------- start ----------
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
+}
+laadSessie().then(() => { laadNummers(); startNummerTimer(); });
+</script>
+</body>
+</html>

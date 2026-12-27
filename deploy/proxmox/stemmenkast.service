@@ -1,0 +1,23 @@
+[Unit]
+Description=Stemmenkast (12-stem muziekscheider)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=stemmenkast
+Group=stemmenkast
+WorkingDirectory=/opt/stemmenkast
+EnvironmentFile=/etc/stemmenkast.env
+ExecStart=/opt/stemmenkast/.venv/bin/python /opt/stemmenkast/server.py
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=/var/lib/stemmenkast
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target

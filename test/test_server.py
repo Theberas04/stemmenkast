@@ -1,0 +1,302 @@
+#!/usr/bin/env python3
+"""Tests voor de Stemmenkast-server (standaardbibliotheek, unittest).
+
+Draai:  python3 -m unittest discover -s test -v
+De server wordt in-process op een vrije poort gestart, met een tijdelijke
+DATA_DIR. De werknemer start niet, dus geuploade opdrachten blijven in de
+wachtrij staan -- precies wat we voor de API-tests willen.
+"""
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import unittest
+import uuid
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+HIER = Path(__file__).resolve().parent.parent
+TMP = tempfile.mkdtemp(prefix="stemmenkast-test-")
+
+os.environ["DATA_DIR"] = TMP
+os.environ["STEMKAST_CKPT"] = str(Path(TMP) / "geen.pt")
+os.environ.pop("STEMKAST_WACHTWOORD", None)
+
+import server  # noqa: E402  (pas na het zetten van de omgeving)
+
+SERVER: ThreadingHTTPServer
+
+
+def setUpModule() -> None:
+    global SERVER
+    server.DATA_DIR = Path(TMP)
+    server.NUMMERS = server.DATA_DIR / "nummers"
+    server.NUMMERS.mkdir(parents=True, exist_ok=True)
+    server.OPSLAG = server.Opslag(server.DATA_DIR / "stemmenkast.db")
+    SERVER = ThreadingHTTPServer(("127.0.0.1", 0), server.Afhandelaar)
+    SERVER.daemon_threads = True
+    threading.Thread(target=SERVER.serve_forever, daemon=True).start()
+
+
+def tearDownModule() -> None:
+    SERVER.shutdown()
+    SERVER.server_close()
+    shutil.rmtree(TMP, ignore_errors=True)
+
+
+def poort() -> int:
+    return SERVER.server_address[1]
+
+
+def verzoek(methode: str, pad: str, body: bytes | None = None,
+            headers: dict | None = None) -> tuple[int, dict, bytes]:
+    kop = dict(headers or {})
+    c = http.client.HTTPConnection("127.0.0.1", poort(), timeout=30)
+    c.request(methode, pad, body=body, headers=kop)
+    r = c.getresponse()
+    data = r.read()
+    koppen = {k.lower(): v for k, v in r.getheaders()}
+    c.close()
+    return r.status, koppen, data
+
+
+def json_verzoek(methode: str, pad: str, **kw) -> tuple[int, dict, dict]:
+    status, koppen, data = verzoek(methode, pad, **kw)
+    try:
+        inhoud = json.loads(data.decode("utf-8")) if data else {}
+    except ValueError:
+        inhoud = {}
+    return status, koppen, inhoud
+
+
+def multipart(velden: dict[str, str], naam: str, inhoud: bytes) -> tuple[bytes, str]:
+    grens = "----test" + uuid.uuid4().hex
+    buf = bytearray()
+    for k, v in velden.items():
+        buf += f"--{grens}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n".encode()
+    buf += f"--{grens}\r\nContent-Disposition: form-data; name=\"bestand\"; filename=\"{naam}\"\r\n".encode()
+    buf += b"Content-Type: audio/wav\r\n\r\n" + inhoud + b"\r\n"
+    buf += f"--{grens}--\r\n".encode()
+    return bytes(buf), f"multipart/form-data; boundary={grens}"
+
+
+def klein_wav() -> bytes:
+    import struct
+
+    framebestanden = b"\x00\x01" * 4410 * 2  # 0,1 s stereo 16-bit stilte
+    data = struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(framebestanden), b"WAVE",
+                       b"fmt ", 16, 1, 2, 44100, 44100 * 4, 4, 16, b"data", len(framebestanden))
+    return data + framebestanden
+
+
+class BasisTests(unittest.TestCase):
+    def test_healthz(self) -> None:
+        status, _, data = verzoek("GET", "/healthz")
+        self.assertEqual(status, 200)
+        self.assertEqual(data, b"ok")
+
+    def test_stems_geeft_twaalf(self) -> None:
+        status, _, data = json_verzoek("GET", "/api/stems")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(data["stems"]), 12)
+        self.assertEqual(data["stems"][0]["slot"], "drums")
+        self.assertFalse(data["wachtwoordVereist"])
+
+    def test_index_wordt_geserveerd(self) -> None:
+        status, koppen, data = verzoek("GET", "/")
+        self.assertEqual(status, 200)
+        self.assertIn("text/html", koppen["content-type"])
+        self.assertIn(b"Stemmenkast", data)
+
+    def test_sw_en_manifest(self) -> None:
+        for pad, ctype in (("/sw.js", "javascript"), ("/manifest.webmanifest", "manifest")):
+            status, koppen, _ = verzoek("GET", pad)
+            self.assertEqual(status, 200, pad)
+            self.assertIn(ctype, koppen["content-type"])
+
+    def test_padverkenning_geweigerd(self) -> None:
+        status, _, _ = verzoek("GET", "/../server.py")
+        self.assertIn(status, (403, 404))
+        status, _, _ = verzoek("GET", "/..%2fserver.py")
+        self.assertIn(status, (403, 404))
+
+    def test_onbekende_route(self) -> None:
+        status, _, data = json_verzoek("GET", "/api/niks")
+        self.assertEqual(status, 404)
+        self.assertIn("fout", data)
+
+
+class CsrfTests(unittest.TestCase):
+    def test_post_zonder_kopregel_geweigerd(self) -> None:
+        body, ct = multipart({}, "x.wav", klein_wav())
+        status, _, data = json_verzoek("POST", "/api/jobs", body=body,
+                                       headers={"Content-Type": ct})
+        self.assertEqual(status, 400)
+        self.assertIn("CSRF", data["fout"])
+
+    def test_delete_zonder_kopregel_geweigerd(self) -> None:
+        status, _, _ = json_verzoek("DELETE", "/api/jobs/1")
+        self.assertEqual(status, 400)
+
+
+class UploadTests(unittest.TestCase):
+    def test_upload_en_lijst(self) -> None:
+        body, ct = multipart({"titel": "Testlied", "artiest": "Tester", "bestandsnaam": "x.wav"},
+                             "x.wav", klein_wav())
+        status, _, data = json_verzoek("POST", "/api/jobs", body=body,
+                                       headers={"Content-Type": ct, "X-Stemmenkast": "1"})
+        self.assertEqual(status, 201, data)
+        job = data["job"]
+        self.assertEqual(job["titel"], "Testlied")
+        self.assertEqual(job["status"], "wacht")
+        self.assertEqual(len(job["stems"]), 0)
+
+        status, _, lijst = json_verzoek("GET", "/api/jobs")
+        self.assertEqual(status, 200)
+        self.assertTrue(any(j["id"] == job["id"] for j in lijst["jobs"]))
+
+        status, _, detail = json_verzoek("GET", f"/api/jobs/{job['id']}")
+        self.assertEqual(status, 200)
+        self.assertEqual(detail["job"]["artiest"], "Tester")
+        self.assertEqual(len(detail["stems"]), 12)
+
+    def test_titel_uit_bestandsnaam(self) -> None:
+        body, ct = multipart({"bestandsnaam": "Artiest X - Mooi Lied.wav"},
+                             "Artiest X - Mooi Lied.wav", klein_wav())
+        status, _, data = json_verzoek("POST", "/api/jobs", body=body,
+                                       headers={"Content-Type": ct, "X-Stemmenkast": "1"})
+        self.assertEqual(status, 201)
+        self.assertEqual(data["job"]["artiest"], "Artiest X")
+        self.assertEqual(data["job"]["titel"], "Mooi Lied")
+
+    def test_verkeerd_type_geweigerd(self) -> None:
+        body, ct = multipart({"bestandsnaam": "x.txt"}, "x.txt", b"hallo")
+        status, _, data = json_verzoek("POST", "/api/jobs", body=body,
+                                       headers={"Content-Type": ct, "X-Stemmenkast": "1"})
+        self.assertEqual(status, 400)
+        self.assertIn("niet ondersteund", data["fout"])
+
+    def test_verwijderen(self) -> None:
+        body, ct = multipart({"bestandsnaam": "weg.wav"}, "weg.wav", klein_wav())
+        _, _, data = json_verzoek("POST", "/api/jobs", body=body,
+                                  headers={"Content-Type": ct, "X-Stemmenkast": "1"})
+        job_id = data["job"]["id"]
+        status, _, _ = json_verzoek("DELETE", f"/api/jobs/{job_id}",
+                                    headers={"X-Stemmenkast": "1"})
+        self.assertEqual(status, 200)
+        status, _, _ = json_verzoek("GET", f"/api/jobs/{job_id}")
+        self.assertEqual(status, 404)
+
+
+class BestandTests(unittest.TestCase):
+    def test_range_verzoek(self) -> None:
+        # zet handmatig een klaar-nummer met een stemband neer
+        job_id = server.OPSLAG.voeg_toe("Range", "", "", "")
+        map_ = server.NUMMERS / str(job_id)
+        (map_ / "stems_mp3").mkdir(parents=True, exist_ok=True)
+        inhoud = b"abcdefghij" * 1000
+        (map_ / "stems_mp3" / "drums.mp3").write_bytes(inhoud)
+        status, koppen, data = verzoek("GET", f"/api/jobs/{job_id}/preview/drums",
+                                       headers={"Range": "bytes=10-19"})
+        self.assertEqual(status, 206)
+        self.assertEqual(data, inhoud[10:20])
+        self.assertEqual(koppen["content-range"], f"bytes 10-19/{len(inhoud)}")
+
+    def test_zip_zonder_stems_faalt(self) -> None:
+        job_id = server.OPSLAG.voeg_toe("Leeg", "", "", "")
+        status, _, data = json_verzoek("GET", f"/api/jobs/{job_id}/zip")
+        self.assertEqual(status, 409)
+
+
+class AuthTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.oud = server.WACHTWOORD
+        server.WACHTWOORD = "geheim123"
+
+    def tearDown(self) -> None:
+        server.WACHTWOORD = self.oud
+
+    def test_upload_zonder_login(self) -> None:
+        body, ct = multipart({"bestandsnaam": "a.wav"}, "a.wav", klein_wav())
+        status, _, data = json_verzoek("POST", "/api/jobs", body=body,
+                                       headers={"Content-Type": ct, "X-Stemmenkast": "1"})
+        self.assertEqual(status, 401)
+
+    def test_login_fout_en_goed(self) -> None:
+        status, _, _ = json_verzoek("POST", "/api/inloggen",
+                                    body=json.dumps({"wachtwoord": "fout"}).encode(),
+                                    headers={"Content-Type": "application/json",
+                                             "X-Stemmenkast": "1"})
+        self.assertEqual(status, 401)
+
+        status, koppen, _ = verzoek("POST", "/api/inloggen",
+                                    body=json.dumps({"wachtwoord": "geheim123"}).encode(),
+                                    headers={"Content-Type": "application/json",
+                                             "X-Stemmenkast": "1"})
+        self.assertEqual(status, 200)
+        self.assertIn("set-cookie", koppen)
+        koek = koppen["set-cookie"].split(";")[0]
+
+        body, ct = multipart({"bestandsnaam": "a.wav"}, "a.wav", klein_wav())
+        status, _, _ = json_verzoek("POST", "/api/jobs", body=body,
+                                    headers={"Content-Type": ct, "X-Stemmenkast": "1",
+                                             "Cookie": koek})
+        self.assertEqual(status, 201)
+
+    def test_lezen_blijft_open(self) -> None:
+        status, _, _ = verzoek("GET", "/api/jobs")
+        self.assertEqual(status, 200)
+
+
+class PaginaTests(unittest.TestCase):
+    def test_inline_script_compileert(self) -> None:
+        html = (HIER / "public" / "index.html").read_text(encoding="utf-8")
+        blokken = re.findall(r"<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)</script>", html)
+        self.assertTrue(blokken)
+        for i, blok in enumerate(blokken):
+            with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as fh:
+                fh.write(blok)
+                pad = fh.name
+            try:
+                uit = subprocess.run(["node", "--check", pad], capture_output=True, text=True)
+                self.assertEqual(uit.returncode, 0, f"scriptblok {i}: {uit.stderr}")
+            finally:
+                os.unlink(pad)
+
+    def test_geen_dubbele_ids(self) -> None:
+        html = (HIER / "public" / "index.html").read_text(encoding="utf-8")
+        ids = re.findall(r'\bid="([^"]+)"', html)
+        dubbel = sorted({i for i in ids if ids.count(i) > 1})
+        self.assertEqual(dubbel, [], f"dubbele ids: {dubbel}")
+
+    def test_scripts_bestaan(self) -> None:
+        html = (HIER / "public" / "index.html").read_text(encoding="utf-8")
+        for bron in re.findall(r'<script[^>]*\bsrc="([^"]+)"', html):
+            self.assertTrue((HIER / "public" / bron.lstrip("/")).is_file(), bron)
+
+
+class DeployTests(unittest.TestCase):
+    def test_install_lijst_bestaat(self) -> None:
+        install = HIER / "deploy" / "proxmox" / "install.sh"
+        if not install.is_file():
+            self.skipTest("geen deploy-kit")
+        tekst = install.read_text(encoding="utf-8")
+        tekst = tekst.replace("${APP}", "stemmenkast")
+        m = re.search(r"FILES=\((.*?)\)", tekst, re.S)
+        self.assertIsNotNone(m, "geen FILES=(...) gevonden")
+        ruw = m.group(1)
+        namen = [n for n in re.findall(r"[\w./-]+", re.sub(r"#.*", "", ruw))]
+        self.assertTrue(namen, "lege bestandslijst")
+        for naam in namen:
+            self.assertNotIn(" ", naam, "bestandsnaam met een spatie")
+            self.assertTrue((HIER / naam).is_file(), f"ontbreekt in de repo: {naam}")
+
+
+if __name__ == "__main__":
+    unittest.main()

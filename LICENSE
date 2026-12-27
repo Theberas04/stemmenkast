@@ -1,0 +1,11 @@
+Copyright (c) 2026 Tom Werdens. Alle rechten voorbehouden.
+
+Dit werk is eigendom van de auteur. Zonder voorafgaande schriftelijke
+toestemming van de auteur mag niets uit dit werk worden verveelvoudigd,
+openbaar gemaakt of verspreid, behoudens de beperkingen die de wet toestaat.
+
+De naam "Stemmenkast" en de vormgeving ervan zijn van de auteur.
+
+Dit project bevat zelf geen code of gewichten van derden. Het gebruikt het
+DeFormer-model als externe afhankelijkheid; zie ATTRIBUTION.md voor de licenties
+en naamsvermeldingen van die onderdelen.
