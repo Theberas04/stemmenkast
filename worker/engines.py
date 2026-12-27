@@ -62,6 +62,16 @@ MOTOREN: list[dict] = [
 MOTOR_OP_ID = {m["id"]: m for m in MOTOREN}
 STANDAARD_MOTOR = next((m["id"] for m in MOTOREN if m.get("standaard")), MOTOREN[0]["id"])
 
+# Deze stemband staat altijd vooraan: kanaal 1 van de meerkanaals bundel, track 1
+# van de Matroska, en het eerste kanaalstreepje in het mengpaneel.
+EERSTE = "vocals"
+
+
+def op_volgorde(stems: list[dict]) -> list[dict]:
+    """Zang vooraan, de rest in de aangeleverde volgorde."""
+    kop = [s for s in stems if s.get("slot") == EERSTE]
+    return kop + [s for s in stems if s.get("slot") != EERSTE]
+
 
 def motor(motor_id: str | None) -> dict:
     """De motor met dit id, of de standaardmotor."""
@@ -69,7 +79,8 @@ def motor(motor_id: str | None) -> dict:
 
 
 def stembanden(motor_id: str | None) -> list[dict]:
-    return list(motor(motor_id)["stems"])
+    """De stembanden van een motor, in de volgorde waarin ze worden gebruikt."""
+    return op_volgorde(list(motor(motor_id)["stems"]))
 
 
 def naam_van_slot(motor_id: str | None, slot: str) -> str:

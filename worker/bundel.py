@@ -23,12 +23,17 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import engines  # noqa: E402
+
 
 def lees_stembanden(jobmap: Path) -> list[dict]:
     status = json.loads((jobmap / "status.json").read_text(encoding="utf-8"))
     stembanden = status.get("stems") or []
     if not stembanden:
         raise SystemExit("Geen stembanden gevonden in status.json")
+    # Zang altijd kanaal 1, ook bij nummers die voor deze regel zijn gescheiden.
+    stembanden = engines.op_volgorde(stembanden)
     for stem in stembanden:
         pad = jobmap / "stems" / stem["bestand"]
         if not pad.exists():

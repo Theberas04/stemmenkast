@@ -90,7 +90,8 @@ def _schrijf_stems(outdir: Path, samplerate: int, signalen: dict) -> list[dict]:
             "bestand": f"{slot}.flac",
             "grootte": doel.stat().st_size,
         })
-    return uitvoer
+    # Zang vooraan, zodat kanaal 1 van elke bundel de zang is.
+    return engines.op_volgorde(uitvoer)
 
 
 _HUIDIGE_MOTOR = engines.STANDAARD_MOTOR

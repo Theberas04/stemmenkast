@@ -48,7 +48,7 @@ PUBLIC = HIER / "public"
 sys.path.insert(0, str(HIER / "worker"))
 import engines  # noqa: E402
 
-VERSIE = "1.2.0"
+VERSIE = "1.3.0"
 
 SLOTS: list[dict[str, str]] = engines.stembanden(engines.STANDAARD_MOTOR)
 SLOT_NAMEN = {s["slot"] for s in SLOTS}
@@ -230,6 +230,7 @@ def splits_titel(bestandsnaam: str) -> tuple[str, str]:
 def lees_mij_tekst(job: dict) -> str:
     """Begeleidend briefje in de zip: waar komt dit vandaan en wat zit waar."""
     motor = engines.motor(job.get("motor"))
+    stembanden = engines.op_volgorde(list(job.get("stems") or []))
     regels = [
         "Stemmenkast -- stembanden",
         "=" * 40,
@@ -241,13 +242,14 @@ def lees_mij_tekst(job: dict) -> str:
         "In deze map staat elke stemband als los FLAC-bestand.",
         "",
         "Ook als meerkanaals bestand op te halen (elke stemband een eigen",
-        "kanaal of track) via de knop in het mengpaneel:",
+        "kanaal of track) via de knop in het mengpaneel. De zang zit altijd",
+        "op kanaal 1:",
         "",
         "  * meerkanaals WAV -- 24-bits PCM, een kanaal per stemband,",
         "    in deze volgorde:",
         "",
     ]
-    for i, stem in enumerate(job.get("stems") or [], start=1):
+    for i, stem in enumerate(stembanden, start=1):
         regels.append(f"    {i}. {stem.get('naam', stem.get('slot'))}")
     regels += [
         "",
@@ -780,8 +782,10 @@ class Afhandelaar(BaseHTTPRequestHandler):
             basis = veilige_naam(f"{job['artiest']} - {job['titel']}".strip(" -")) or f"nummer-{job_id}"
             tijdelijk = doel.with_suffix(".tmp")
             with zipfile.ZipFile(tijdelijk, "w", zipfile.ZIP_STORED) as zf:
-                for item in sorted(stems_map.glob("*.flac")):
-                    zf.write(item, f"{basis}/{item.name}")
+                for stem in engines.op_volgorde(list(job.get("stems") or [])):
+                    item = stems_map / str(stem.get("bestand") or f"{stem['slot']}.flac")
+                    if item.exists():
+                        zf.write(item, f"{basis}/{item.name}")
                 zf.writestr(f"{basis}/LEES-MIJ.txt", lees_mij_tekst(job))
             tijdelijk.replace(doel)
         self._bestand(doel, "application/zip",

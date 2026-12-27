@@ -127,8 +127,14 @@ naast elkaar. Dat zit in het mengpaneel, in de balk boven de kanalen:
 | **Zip met stembanden** | de losse FLAC-bestanden plus een `LEES-MIJ.txt` met de motor, de licentie en de volgorde. |
 
 De kanaalvolgorde is de volgorde op het scherm en staat onder de kanalen, en ook
-los op te halen als tekstbestand. Bij het voorbeeld hierboven is dat
-`1 = Drums, 2 = Bas, 3 = Overig, 4 = Zang, 5 = Gitaar, 6 = Piano`.
+los op te halen als tekstbestand. **De zang staat altijd op kanaal 1**, daarna de
+rest. Bij het voorbeeld hierboven is dat
+`1 = Zang, 2 = Drums, 3 = Bas, 4 = Overig, 5 = Gitaar, 6 = Piano`.
+
+Die regel staat op één plek in de code (`worker/engines.py`, `EERSTE = "vocals"`)
+en geldt overal: het mengpaneel, de meerkanaals WAV, de Matroska-tracks, de zip
+en het LEES-MIJ-briefje. Ook nummers die eerder zijn gescheiden, krijgen bij het
+maken van de bundel alsnog de zang vooraan.
 
 Een stereostemband wordt voor het meerkanaals bestand naar één kanaal gemixt —
 "iedere stemband op een apart kanaal" betekent één kanaal per stemband, niet twee.

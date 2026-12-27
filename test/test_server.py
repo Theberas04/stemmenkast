@@ -111,9 +111,9 @@ class BasisTests(unittest.TestCase):
         self.assertEqual(len(per_motor["demucs"]["stems"]), 6)
         self.assertEqual(len(per_motor["deformer"]["stems"]), 12)
         self.assertTrue(per_motor["demucs"]["standaard"])
-        # de standaardmotor bepaalt de losse stems-lijst
+        # de standaardmotor bepaalt de losse stems-lijst; zang staat vooraan
         self.assertEqual(len(data["stems"]), 6)
-        self.assertEqual(data["stems"][0]["slot"], "drums")
+        self.assertEqual(data["stems"][0]["slot"], "vocals")
         self.assertFalse(data["wachtwoordVereist"])
 
     def test_index_wordt_geserveerd(self) -> None:
@@ -185,6 +185,16 @@ class UploadTests(unittest.TestCase):
         self.assertEqual(job["motor"], "deformer")
         status, _, detail = json_verzoek("GET", f"/api/jobs/{job['id']}")
         self.assertEqual(len(detail["stems"]), 12)
+
+    def test_zang_altijd_eerste(self) -> None:
+        for motor_id, aantal in (("demucs", 6), ("deformer", 12)):
+            body, ct = multipart({"bestandsnaam": "x.wav", "motor": motor_id}, "x.wav", klein_wav())
+            _, _, data = json_verzoek("POST", "/api/jobs", body=body,
+                                      headers={"Content-Type": ct, "X-Stemmenkast": "1"})
+            _, _, detail = json_verzoek("GET", f"/api/jobs/{data['job']['id']}")
+            self.assertEqual(len(detail["stems"]), aantal)
+            self.assertEqual(detail["stems"][0]["slot"], "vocals", motor_id)
+            self.assertEqual(detail["stems"][0]["naam"], "Zang", motor_id)
 
     def test_onbekende_motor_valt_terug(self) -> None:
         body, ct = multipart({"bestandsnaam": "x.wav", "motor": "onzin"}, "x.wav", klein_wav())
@@ -272,8 +282,10 @@ class BundelTests(unittest.TestCase):
         status, _, data = verzoek("GET", f"/api/jobs/{self.job_id}/bundel/kanalen")
         self.assertEqual(status, 200)
         tekst = data.decode("utf-8")
-        self.assertIn("1. Drums (drums)", tekst)
-        self.assertIn("3. Zang (vocals)", tekst)
+        # zang altijd kanaal 1, ook als de opgeslagen volgorde anders is
+        self.assertIn("1. Zang (vocals)", tekst)
+        self.assertIn("2. Drums (drums)", tekst)
+        self.assertIn("3. Bas (bass)", tekst)
 
     def test_losse_tracks(self) -> None:
         status, koppen, data = verzoek("GET", f"/api/jobs/{self.job_id}/bundel/tracks")
@@ -300,7 +312,7 @@ class BundelTests(unittest.TestCase):
             namen = zf.namelist()
             self.assertTrue(any(n.endswith("LEES-MIJ.txt") for n in namen), namen)
             brief = zf.read([n for n in namen if n.endswith("LEES-MIJ.txt")][0]).decode("utf-8")
-        self.assertIn("1. Drums", brief)
+        self.assertIn("1. Zang", brief)
 
 
 class AuthTests(unittest.TestCase):
