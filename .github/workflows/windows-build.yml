@@ -146,9 +146,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
+          # PSNativeCommandUseErrorActionPreference staat hier bewust uit:
+          # 'gh release view' hoort exitcode 1 te geven als de release nog niet
+          # bestaat, en dat is geen fout maar de normale eerste keer.
           $tag = "windows-build"
-          gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null
+          gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
           if ($LASTEXITCODE -ne 0) {
             gh release create $tag --repo $env:GITHUB_REPOSITORY --title "Windows build" --notes "Rolende Windows-build van Stemmenkast: de nieuwste ZIP uit de Windows build-workflow." --latest
             if ($LASTEXITCODE -ne 0) { throw "could not create the release" }

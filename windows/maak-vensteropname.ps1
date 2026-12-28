@@ -4,8 +4,10 @@
 #
 # Alleen het venster zelf wordt vastgelegd, niet het hele scherm: op een
 # bouwstraat-machine staat anders het welkomstscherm van Edge in beeld in plaats
-# van de app. Met FindWindow zoeken we het venster op zijn titel, zetten het naar
-# voren en gebruiken zijn eigen afmetingen voor de opname.
+# van de app. Het venster wordt opgezocht bij het proces zelf (EnumWindows plus
+# proces-id) en niet op titel: een titelzoekopdracht leverde daar niets op, en dan
+# weet je niet of de titel of het venster het probleem is. Daarom printen we ook
+# wat er wél gevonden is.
 param(
   [Parameter(Mandatory = $true)][string]$Exe,
   [Parameter(Mandatory = $true)][string]$Uit,
@@ -17,13 +19,49 @@ $ErrorActionPreference = "Stop"
 
 Add-Type @"
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
-public class StemmenkastVenster {
-  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string klasse, string titel);
+using System.Text;
+
+public class VensterZoeker {
+  public delegate bool EnumProces(IntPtr venster, IntPtr gegevens);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProces terugroep, IntPtr gegevens);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr venster, out uint proces);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr venster, StringBuilder tekst, int maximum);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr venster);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr venster);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr venster, int opdracht);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr venster, out RECT vak);
   public struct RECT { public int Links; public int Boven; public int Rechts; public int Onder; }
+
+  public static List<IntPtr> VanProces(uint gezocht) {
+    List<IntPtr> gevonden = new List<IntPtr>();
+    EnumWindows(delegate(IntPtr venster, IntPtr gegevens) {
+      uint proces;
+      GetWindowThreadProcessId(venster, out proces);
+      if (proces == gezocht) { gevonden.Add(venster); }
+      return true;
+    }, IntPtr.Zero);
+    return gevonden;
+  }
+
+  public static string TitelVan(IntPtr venster) {
+    StringBuilder tekst = new StringBuilder(512);
+    GetWindowText(venster, tekst, tekst.Capacity);
+    return tekst.ToString();
+  }
+
+  public static List<string> ZichtbareTitels() {
+    List<string> uit = new List<string>();
+    EnumWindows(delegate(IntPtr venster, IntPtr gegevens) {
+      if (IsWindowVisible(venster)) {
+        string titel = TitelVan(venster);
+        if (titel.Length > 0) { uit.Add(titel); }
+      }
+      return true;
+    }, IntPtr.Zero);
+    return uit;
+  }
 }
 "@
 
@@ -41,20 +79,32 @@ $proc.StartInfo = $info
 Write-Host "$(Get-Date -Format o) app gestart (pid $($proc.Id)), $WachtSeconden seconden wachten"
 Start-Sleep -Seconds $WachtSeconden
 
-$venster = [StemmenkastVenster]::FindWindow($null, $Titel)
-if ($venster -eq [IntPtr]::Zero) {
-  taskkill /PID $proc.Id /T /F | Out-Null
-  throw "Het venster '$Titel' staat niet open."
+$kandidaten = @([VensterZoeker]::VanProces([uint32]$proc.Id))
+Write-Host "vensters van de app (pid $($proc.Id)): $($kandidaten.Count)"
+foreach ($kandidaat in $kandidaten) {
+  Write-Host "  $kandidaat '$([VensterZoeker]::TitelVan($kandidaat))'"
 }
-[void][StemmenkastVenster]::ShowWindow($venster, 5)
-[void][StemmenkastVenster]::SetForegroundWindow($venster)
+
+$venster = $kandidaten | Where-Object { [VensterZoeker]::TitelVan($_) -eq $Titel } | Select-Object -First 1
+if (-not $venster) {
+  $venster = $kandidaten | Where-Object { [VensterZoeker]::TitelVan($_).Length -gt 0 } | Select-Object -First 1
+}
+if (-not $venster) {
+  Write-Host "Geen bruikbaar venster. Wat er wel zichtbaar is op deze machine:"
+  foreach ($titel in [VensterZoeker]::ZichtbareTitels()) { Write-Host "  '$titel'" }
+  taskkill /PID $proc.Id /T /F | Out-Null
+  throw "De app heeft geen venster met de titel '$Titel'."
+}
+
+[void][VensterZoeker]::ShowWindow($venster, 5)
+[void][VensterZoeker]::SetForegroundWindow($venster)
 Start-Sleep -Seconds 2
 
-$vak = New-Object StemmenkastVenster+RECT
-[void][StemmenkastVenster]::GetWindowRect($venster, [ref]$vak)
+$vak = New-Object VensterZoeker+RECT
+[void][VensterZoeker]::GetWindowRect($venster, [ref]$vak)
 $breed = $vak.Rechts - $vak.Links
 $hoog = $vak.Onder - $vak.Boven
-Write-Host "venster op $($vak.Links),$($vak.Boven) -- ${breed}x${hoog}"
+Write-Host "venster '$([VensterZoeker]::TitelVan($venster))' op $($vak.Links),$($vak.Boven) -- ${breed}x${hoog}"
 if ($breed -lt 200 -or $hoog -lt 200) {
   taskkill /PID $proc.Id /T /F | Out-Null
   throw "Het venster is te klein om een schermafbeelding van te maken: ${breed}x${hoog}"
