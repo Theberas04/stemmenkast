@@ -11,9 +11,11 @@ from __future__ import annotations
 import argparse
 import glob
 import os
+import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -74,8 +76,16 @@ def main() -> int:
     args = ap.parse_args()
     uit = Path(args.uit)
     uit.mkdir(parents=True, exist_ok=True)
-    chrome_profiel = Path("/tmp/sk/chromeprofiel")
+    chrome_profiel = Path(tempfile.mkdtemp(prefix="stemmenkast-chroom-"))
+    try:
+        return _schiet(args, uit, chrome_profiel)
+    finally:
+        # Een blijvend profiel houdt een oud DevToolsActivePort-bestand vast, en
+        # dan verbindt de volgende run met een dode poort ("connection refused").
+        shutil.rmtree(chrome_profiel, ignore_errors=True)
 
+
+def _schiet(args, uit: Path, chrome_profiel: Path) -> int:
     poort = start_chromium(chrome_profiel)
     print("Chromium debug-poort:", poort)
     b = CDP(nieuwe_tab(poort, "about:blank"))
