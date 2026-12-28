@@ -44,6 +44,10 @@ def main() -> int:
     # maskable: logo kleiner, ruime marge (het systeem mag bijsnijden)
     maak(512, logo_deel=0.5).save(PUBLIC / "icon-512-maskable.png")
     print("geschreven:", PUBLIC / "icon-512-maskable.png")
+    # .ico voor de Windows-app: dezelfde kaart, in alle maten die Windows vraagt
+    maten = [(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]
+    maak(256).save(PUBLIC / "favicon.ico", sizes=maten)
+    print("geschreven:", PUBLIC / "favicon.ico")
     return 0
 
 

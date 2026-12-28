@@ -1,0 +1,199 @@
+name: Windows build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  # de build zet zijn ZIP als release-asset neer; dat overleeft het quotum van
+  # de artifactopslag (dat maar eens per 6-12 uur wordt herrekend)
+  contents: write
+
+concurrency:
+  group: windows-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+
+      - name: Cache pip
+        uses: actions/cache@v4
+        with:
+          path: ~\AppData\Local\pip\Cache
+          key: pip-${{ runner.os }}-${{ hashFiles('windows/build_windows.bat') }}
+          restore-keys: pip-${{ runner.os }}-
+
+      - name: Run tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m unittest discover -s test -v
+          python -m compileall -q server.py paden.py worker windows scripts
+
+      - name: Build Windows app
+        shell: pwsh
+        run: |
+          cmd /c windows\build_windows.bat
+          if ($LASTEXITCODE -ne 0) { throw "Windows build failed with exit code $LASTEXITCODE" }
+
+      - name: Self-test the packaged app
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path $env:GITHUB_WORKSPACE "dist\Stemmenkast\Stemmenkast.exe"
+          if (!(Test-Path $exe)) { throw "Build did not produce Stemmenkast.exe" }
+          $report = Join-Path $env:GITHUB_WORKSPACE "selftest-report.json"
+
+          # Start through ProcessStartInfo, not Start-Process: -PassThru never
+          # returns for a windowed PyInstaller exe and stalls the whole job.
+          $info = New-Object System.Diagnostics.ProcessStartInfo
+          $info.FileName = $exe
+          $info.Arguments = "--selftest `"$report`""
+          $info.WorkingDirectory = Split-Path $exe
+          $info.UseShellExecute = $false
+          $info.RedirectStandardOutput = $true
+          $info.RedirectStandardError = $true
+          $proc = New-Object System.Diagnostics.Process
+          $proc.StartInfo = $info
+          [void]$proc.Start()
+          $stdout = $proc.StandardOutput.ReadToEndAsync()
+          $stderr = $proc.StandardError.ReadToEndAsync()
+          Write-Host "$(Get-Date -Format o) started the packaged app (pid $($proc.Id)), waiting up to 420s"
+          $deadline = (Get-Date).AddSeconds(420)
+          while (-not $proc.HasExited -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 500
+          }
+          $timedOut = -not $proc.HasExited
+          if ($timedOut) {
+            taskkill /PID $proc.Id /T /F | Out-Null
+            Start-Sleep -Seconds 2
+          }
+          foreach ($text in @($stdout.Result, $stderr.Result)) {
+            if ($text) { Write-Host $text }
+          }
+          if (!(Test-Path $report)) {
+            throw "The packaged app wrote no selftest report (timed out: $timedOut)"
+          }
+          # Write-Host, not a bare Get-Content: a bare Get-Content becomes part of
+          # the surrounding script's output and the report silently disappears.
+          Write-Host (Get-Content $report -Raw)
+          $uit = Get-Content $report -Raw | ConvertFrom-Json
+          if ($timedOut) { throw "The packaged app did not finish its selftest within seven minutes." }
+          Write-Host "steps: $($uit.stappen -join ' -> ')"
+          Write-Host "versies: $($uit.versies | ConvertTo-Json -Compress)"
+          if (-not $uit.ok) {
+            $fouten = ($uit.fouten | ConvertTo-Json -Compress)
+            throw "The packaged app failed its selftest: $fouten"
+          }
+          foreach ($stap in @('paden', 'ffmpeg', 'server', 'werker', 'stack', 'klaar')) {
+            if ($uit.stappen -notcontains $stap) { throw "The selftest never reached '$stap'." }
+          }
+          if (-not $uit.versies.torch -or -not $uit.versies.demucs -or -not $uit.versies.deformer) {
+            throw "The bundled app could not import torch, demucs and deformer."
+          }
+
+      - name: Screenshot of the launcher window
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path $env:GITHUB_WORKSPACE "dist\Stemmenkast\Stemmenkast.exe"
+          $png = Join-Path $env:GITHUB_WORKSPACE "venster.png"
+          $env:STEMKAST_POORT = "8971"
+          $info = New-Object System.Diagnostics.ProcessStartInfo
+          $info.FileName = $exe
+          $info.WorkingDirectory = Split-Path $exe
+          $info.UseShellExecute = $false
+          $proc = New-Object System.Diagnostics.Process
+          $proc.StartInfo = $info
+          [void]$proc.Start()
+          Start-Sleep -Seconds 25
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -AssemblyName System.Drawing
+          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+          $g = [System.Drawing.Graphics]::FromImage($bmp)
+          $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+          $bmp.Save($png, [System.Drawing.Imaging.ImageFormat]::Png)
+          $g.Dispose(); $bmp.Dispose()
+          taskkill /PID $proc.Id /T /F | Out-Null
+          Write-Host "screenshot: $png ($((Get-Item $png).Length) bytes)"
+
+      - name: Upload screenshot
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: venster-screenshot
+          path: venster.png
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Package and verify distribution
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          python scripts\maak-zip.py "dist\Stemmenkast" "Stemmenkast-Windows.zip"
+
+      - name: Upload Windows package
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: Stemmenkast-Windows
+          path: Stemmenkast-Windows.zip
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Publish the build as a release asset
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tag = "windows-build"
+          gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --repo $env:GITHUB_REPOSITORY --title "Windows build" --notes "Rolende Windows-build van Stemmenkast: de nieuwste ZIP uit de Windows build-workflow." --latest
+            if ($LASTEXITCODE -ne 0) { throw "could not create the release" }
+          }
+          gh release upload $tag Stemmenkast-Windows.zip --repo $env:GITHUB_REPOSITORY --clobber
+          if ($LASTEXITCODE -ne 0) { throw "could not upload the ZIP to the release" }
+
+      # De app leest zijn eigen versie en de download-URL uit dit manifest; het
+      # staat in dezelfde release, dus dezelfde link blijft altijd werken.
+      - name: Publish version.json
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $zip = Get-Item "Stemmenkast-Windows.zip"
+          $hash = (Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLower()
+          $versie = (Get-Content "version.txt" -Raw).Trim()
+          $manifest = [ordered]@{
+            versie   = $versie
+            bestand  = "Stemmenkast-Windows.zip"
+            url      = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/windows-build/Stemmenkast-Windows.zip"
+            sha256   = $hash
+            grootte  = $zip.Length
+            gebouwd  = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            commit   = $env:GITHUB_SHA
+          }
+          $manifest | ConvertTo-Json | Set-Content "version.json" -Encoding utf8
+          Write-Host (Get-Content version.json -Raw)
+          gh release upload windows-build version.json --repo $env:GITHUB_REPOSITORY --clobber
+          if ($LASTEXITCODE -ne 0) { throw "could not upload version.json" }
+          Write-Host "Download: https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download/Stemmenkast-Windows.zip"

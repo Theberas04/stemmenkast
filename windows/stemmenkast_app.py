@@ -1,0 +1,424 @@
+#!/usr/bin/env python3
+"""Stemmenkast voor Windows: één venster dat de app start en de browser opent.
+
+Deze module is het toegangspunt van de .exe en doet drie dingen:
+
+* ``Stemmenkast.exe``               -- start de server en toont het venster;
+* ``Stemmenkast.exe --werk <script>``  -- draait een werker in dit proces; de
+  server start zijn werkers zo, want in een bundel is er geen aparte python;
+* ``Stemmenkast.exe --selftest <rapport>`` -- controleert de gebundelde app en
+  schrijft de uitslag weg (gebruikt door de bouwstraat).
+
+De gegevens (nummers, database, modellen) komen in ``%LOCALAPPDATA%\\Stemmenkast``;
+de programmabestanden zitten in de bundel. Zie paden.py.
+"""
+from __future__ import annotations
+
+import json
+import os
+import runpy
+import socket
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+APP_NAAM = "Stemmenkast"
+VENSTER_TITEL = "Stemmenkast"
+
+
+# ---------------------------------------------------------------------------
+# Omgeving
+# ---------------------------------------------------------------------------
+def _schone_stromen() -> None:
+    """Een --windowed exe heeft geen console; print() mag niet crashen."""
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
+
+
+def _paden():
+    """paden.py, of we nu uit de broncode of uit de bundel draaien."""
+    if not getattr(sys, "frozen", False):
+        bron = Path(__file__).resolve().parent.parent
+        if str(bron) not in sys.path:
+            sys.path.insert(0, str(bron))
+    import paden  # noqa: PLC0415
+
+    return paden
+
+
+PADEN = _paden()
+
+
+def log(tekst: str) -> None:
+    """Regel naar het logbestand én, als er een console is, naar het scherm."""
+    regel = f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {tekst}"
+    try:
+        doel = PADEN.data_map() / "app.log"
+        doel.parent.mkdir(parents=True, exist_ok=True)
+        with open(doel, "a", encoding="utf-8") as uit:
+            uit.write(regel + "\n")
+    except OSError:
+        pass
+    try:
+        if sys.stdout is not None:
+            print(regel, flush=True)
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# Werker in dit proces
+# ---------------------------------------------------------------------------
+def draai_werker(rest: list[str]) -> int:
+    """Draai een werkerscript in dit proces (de server start ons zo)."""
+    if not rest:
+        log("--werk zonder scriptnaam")
+        return 2
+    script, *argumenten = rest
+    pad = PADEN.werker_bestand(script)
+    if not pad.exists():
+        log(f"werkerscript niet gevonden: {pad}")
+        return 2
+    sys.argv = [str(pad), *argumenten]
+    _schone_stromen()
+    try:
+        runpy.run_path(str(pad), run_name="__main__")
+    except SystemExit as uit:
+        return int(uit.code or 0)
+    except Exception:
+        traceback.print_exc()
+        return 1
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Server starten
+# ---------------------------------------------------------------------------
+def vrije_poort() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def start_server(poort: int) -> threading.Thread:
+    """Zet de omgeving goed en start de server in een draad."""
+    os.environ["HOST"] = "127.0.0.1"
+    os.environ["PORT"] = str(poort)
+    os.environ.setdefault("DATA_DIR", str(PADEN.data_map() / "media"))
+    import server  # noqa: PLC0415
+
+    draad = threading.Thread(target=server.main, name="stemmenkast", daemon=True)
+    draad.start()
+    return draad
+
+
+def wacht_op_server(poort: int, seconden: float = 30.0) -> bool:
+    """Wacht tot de server antwoordt op /api/stems."""
+    adres = f"http://127.0.0.1:{poort}/api/stems"
+    einde = time.time() + seconden
+    while time.time() < einde:
+        try:
+            with urllib.request.urlopen(adres, timeout=2) as antwoord:  # noqa: S310
+                json.loads(antwoord.read().decode("utf-8"))
+                return True
+        except Exception:
+            time.sleep(0.3)
+    return False
+
+
+def haal_json(poort: int, pad: str) -> dict | None:
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{poort}{pad}", timeout=3) as antwoord:  # noqa: S310
+            return json.loads(antwoord.read().decode("utf-8"))
+    except (urllib.error.URLError, ValueError, OSError):
+        return None
+
+
+# ---------------------------------------------------------------------------
+# Venster
+# ---------------------------------------------------------------------------
+def launcher() -> int:
+    import tkinter as tk
+    from tkinter import messagebox
+
+    poort = int(os.environ.get("STEMKAST_POORT") or 0) or vrije_poort()
+    adres = f"http://127.0.0.1:{poort}"
+
+    root = tk.Tk()
+    root.title(VENSTER_TITEL)
+    scherm_breed, scherm_hoog = root.winfo_screenwidth(), root.winfo_screenheight()
+    breed = min(560, max(420, scherm_breed - 80))
+    hoog = min(360, max(300, scherm_hoog - 120))
+    root.geometry(f"{breed}x{hoog}+{(scherm_breed - breed) // 2}+{max(20, (scherm_hoog - hoog) // 3)}")
+    root.minsize(420, 300)
+
+    kader = tk.Frame(root, padx=20, pady=18)
+    kader.pack(fill="both", expand=True)
+    kader.pack_propagate(False)
+
+    tk.Label(kader, text=VENSTER_TITEL, font=("Segoe UI", 17, "bold")).pack(anchor="w")
+    uitleg = tk.Label(
+        kader, justify="left", wraplength=breed - 60, fg="#44536b",
+        text=("De app draait op je eigen pc. Hij opent zo je browser; laat dit "
+              "venster openstaan zolang je hem gebruikt."))
+    uitleg.pack(anchor="w", pady=(6, 14))
+
+    status = tk.Label(kader, text="Bezig met starten…", justify="left",
+                      wraplength=breed - 60, font=("Segoe UI", 10, "bold"))
+    status.pack(anchor="w")
+
+    detail = tk.Label(kader, text="", justify="left", wraplength=breed - 60, fg="#44536b")
+    detail.pack(anchor="w", pady=(4, 14))
+
+    knoppen = tk.Frame(kader)
+    knoppen.pack(anchor="w", pady=(2, 10))
+    open_knop = tk.Button(knoppen, text="Open de app in je browser", width=26,
+                          state="disabled", command=lambda: _open_browser(adres))
+    open_knop.grid(row=0, column=0, padx=(0, 8))
+    tk.Button(knoppen, text="Map met nummers", width=16,
+              command=lambda: _open_map()).grid(row=0, column=1, padx=(0, 8))
+    tk.Button(knoppen, text="Stoppen", width=12,
+              command=lambda: (_stop(root))).grid(row=0, column=2)
+
+    voet = tk.Label(
+        kader, justify="left", wraplength=breed - 60, fg="#6b7c93", font=("Segoe UI", 9),
+        text=("De eerste keer dat je een nummer scheidt, haalt de app het model op "
+              "(Demucs automatisch; DeFormer zo'n 184 MB). Dat gebeurt één keer."))
+    voet.pack(anchor="w", side="bottom")
+
+    def _open_browser(url: str) -> None:
+        import webbrowser
+
+        webbrowser.open(url)
+
+    def _open_map() -> None:
+        doel = PADEN.data_map() / "media"
+        doel.mkdir(parents=True, exist_ok=True)
+        try:
+            os.startfile(str(doel))  # type: ignore[attr-defined]
+        except Exception as fout:
+            messagebox.showinfo(VENSTER_TITEL, f"De map staat op:\n{doel}\n\n({fout})")
+
+    def tik() -> None:
+        gegevens = haal_json(poort, "/api/jobs")
+        if gegevens:
+            jobs = gegevens.get("jobs") or []
+            if jobs:
+                nieuwste = jobs[0]
+                melding = nieuwste.get("melding") or nieuwste.get("status") or ""
+                procent = nieuwste.get("procent")
+                detail.config(text=f"Nummer {nieuwste.get('id')}: {nieuwste.get('titel') or ''} — "
+                                   f"{melding}" + (f" ({procent}%)" if procent is not None else ""))
+        root.after(2000, tik)
+
+    def gestart() -> None:
+        status.config(text=f"De app draait op {adres}", fg="#1c7a4a")
+        open_knop.config(state="normal")
+        log(f"server draait op {adres}")
+        _open_browser(adres)
+        root.after(2000, tik)
+
+    def mislukt(tekst: str) -> None:
+        status.config(text="De app kon niet starten", fg="#a4262c")
+        detail.config(text=tekst + f"\nLogbestand: {PADEN.data_map() / 'app.log'}")
+
+    def start() -> None:
+        try:
+            start_server(poort)
+        except Exception as fout:
+            mislukt(str(fout))
+            return
+        if wacht_op_server(poort, 60):
+            root.after(0, gestart)
+        else:
+            root.after(0, lambda: mislukt("De server antwoordde niet binnen een minuut."))
+
+    log(f"{APP_NAAM} gestart (bevroren={PADEN.is_bevroren()}, data={PADEN.data_map()})")
+    threading.Thread(target=start, name="starter", daemon=True).start()
+    try:
+        root.mainloop()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+def _stop(root) -> None:  # pragma: no cover - venster
+    try:
+        root.destroy()
+    finally:
+        os._exit(0)
+
+
+# ---------------------------------------------------------------------------
+# Zelftest
+# ---------------------------------------------------------------------------
+class Rapport:
+    """Schrijft de uitslag stap voor stap weg -- een crash laat de laatste stap staan."""
+
+    def __init__(self, pad: Path) -> None:
+        self.pad = pad
+        self.gegevens: dict = {"ok": False, "stappen": [], "fouten": {}, "bijgewerkt": time.time()}
+        self.schrijf()
+
+    def schrijf(self) -> None:
+        self.gegevens["bijgewerkt"] = time.time()
+        try:
+            self.pad.write_text(json.dumps(self.gegevens, indent=2, ensure_ascii=False),
+                                encoding="utf-8")
+        except OSError:
+            pass
+
+    def stap(self, naam: str) -> None:
+        # vóór de stap schrijven, niet erna: dan heet de laatste regel de stap
+        # die klapte in plaats van de laatste die goed ging.
+        self.gegevens["stappen"].append(naam)
+        self.schrijf()
+
+    def fout(self, sleutel: str, tekst: str) -> None:
+        self.gegevens["fouten"][sleutel] = tekst
+        self.schrijf()
+
+    def klaar(self, ok: bool, **extra) -> None:
+        self.gegevens.update(extra)
+        self.gegevens["ok"] = ok
+        self.schrijf()
+
+
+def selftest(rapport_pad: Path) -> int:
+    rapport = Rapport(rapport_pad)
+    code = {"waarde": 1}
+
+    def noodrem() -> None:
+        time.sleep(600)
+        rapport.fout("timeout", "de zelftest liep vast")
+        os._exit(3)
+
+    threading.Thread(target=noodrem, name="noodrem", daemon=True).start()
+
+    try:
+        rapport.stap("paden")
+        ontbreekt = [str(p) for p in (PADEN.basis_map() / "public" / "index.html",
+                                      PADEN.werker_bestand("separate.py"),
+                                      PADEN.werker_bestand("bundel.py"),
+                                      PADEN.werker_bestand("proef.py"))
+                     if not p.exists()]
+        if ontbreekt:
+            rapport.fout("paden", "ontbreekt: " + ", ".join(ontbreekt))
+            rapport.klaar(False)
+            return 1
+        rapport.klaar(False, basis=str(PADEN.basis_map()), data=str(PADEN.data_map()))
+
+        rapport.stap("ffmpeg")
+        ffmpeg = PADEN.hulpmiddel("ffmpeg")
+        if not ffmpeg:
+            rapport.fout("ffmpeg", "ffmpeg niet gevonden in de bundel")
+            rapport.klaar(False)
+            return 1
+        uit = subprocess.run([ffmpeg, "-version"], capture_output=True, text=True, timeout=60)
+        rapport.klaar(False, ffmpeg=ffmpeg,
+                      ffmpeg_versie=(uit.stdout or "").splitlines()[0] if uit.stdout else "")
+        if uit.returncode != 0:
+            rapport.fout("ffmpeg", f"ffmpeg -version gaf code {uit.returncode}")
+            rapport.klaar(False)
+            return 1
+
+        rapport.stap("server")
+        poort = vrije_poort()
+        start_server(poort)
+        if not wacht_op_server(poort, 60):
+            rapport.fout("server", "de server antwoordde niet op /api/stems")
+            rapport.klaar(False)
+            return 1
+        soorten = haal_json(poort, "/api/stems") or {}
+        motoren = {m["id"]: m for m in soorten.get("motoren") or []}
+        if not motoren.get("demucs") or not motoren.get("deformer"):
+            rapport.fout("server", f"motoren ontbreken: {sorted(motoren)}")
+            rapport.klaar(False)
+            return 1
+        if len(soorten.get("stems") or []) != 6:
+            rapport.fout("server", f"stembanden: {len(soorten.get('stems') or [])}, verwacht 6")
+            rapport.klaar(False)
+            return 1
+        if (soorten.get("stems") or [{}])[0].get("slot") != "vocals":
+            rapport.fout("server", "de eerste stemband is niet de zang")
+            rapport.klaar(False)
+            return 1
+        pagina = haal_json(poort, "/api/jobs")
+        if pagina is None:
+            rapport.fout("server", "/api/jobs antwoordde niet")
+            rapport.klaar(False)
+            return 1
+        rapport.klaar(False, versie=soorten.get("versie"), poort=poort)
+
+        rapport.stap("werker")
+        # De app is zijn eigen werker: dit bewijst dat --werk werkt. In de
+        # broncode pakt werker_commando de python van de omgeving.
+        proef = subprocess.run(PADEN.werker_commando("bundel.py", ["--help"]),
+                               capture_output=True, text=True, timeout=120)
+        rapport.klaar(False, werker_code=proef.returncode)
+        if proef.returncode != 0:
+            rapport.fout("werker", f"--werk bundel.py gaf code {proef.returncode}: "
+                                   f"{(proef.stderr or proef.stdout or '')[-400:]}")
+            rapport.klaar(False)
+            return 1
+
+        rapport.stap("stack")
+        proef_pad = PADEN.data_map() / "selftest-versies.json"
+        proef_pad.unlink(missing_ok=True)
+        zwaar = subprocess.run(PADEN.werker_commando("proef.py", ["--out", str(proef_pad)]),
+                               capture_output=True, text=True, timeout=300)
+        versies: dict = {}
+        if proef_pad.exists():
+            try:
+                versies = json.loads(proef_pad.read_text(encoding="utf-8"))
+            except ValueError:
+                versies = {}
+        rapport.klaar(False, versies=versies, stack_code=zwaar.returncode)
+        if zwaar.returncode != 0 or not versies:
+            rapport.fout("stack", f"proef.py gaf code {zwaar.returncode}: "
+                                  f"{(zwaar.stderr or zwaar.stdout or '')[-400:]}")
+            rapport.klaar(False)
+            return 1
+        for naam in ("torch", "demucs", "deformer", "soundfile", "numpy", "ffmpeg"):
+            waarde = str(versies.get(naam) or "")
+            if not waarde or waarde.startswith("FOUT") or waarde == "NIET GEVONDEN":
+                rapport.fout("stack", f"{naam}: {waarde or 'ontbreekt'}")
+                rapport.klaar(False)
+                return 1
+
+        rapport.stap("klaar")
+        rapport.klaar(True)
+        code["waarde"] = 0
+    except Exception as fout:
+        rapport.fout("uitzondering", "".join(
+            traceback.format_exception_only(type(fout), fout)).strip())
+        rapport.klaar(False)
+    return code["waarde"]
+
+
+# ---------------------------------------------------------------------------
+def main(argv: list[str] | None = None) -> int:
+    _schone_stromen()
+    argumenten = list(sys.argv[1:] if argv is None else argv)
+    if argumenten and argumenten[0] == "--werk":
+        return draai_werker(argumenten[1:])
+    if argumenten and argumenten[0] == "--selftest":
+        if len(argumenten) < 2:
+            log("--selftest vraagt een rapportpad")
+            return 2
+        return selftest(Path(argumenten[1]))
+    return launcher()
+
+
+if __name__ == "__main__":
+    code = main()
+    # os._exit: een bevroren venster-app kan blijven hangen bij het afsluiten van
+    # de interpreter, en dan lijkt een geslaagde test op een vastgelopen bouw.
+    os._exit(code)

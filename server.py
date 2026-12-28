@@ -14,7 +14,8 @@ Instellingen via omgevingsvariabelen:
     HOST             bindadres (standaard 0.0.0.0)
     DATA_DIR         map met nummers + database (standaard ./media)
     STEMKAST_CKPT    pad naar het DeFormer-checkpoint
-    STEMKAST_PY      python van de venv (standaard ./.venv/bin/python)
+    STEMKAST_PY      python voor de werkers (standaard ./.venv/bin/python);
+                     in de Windows-app niet nodig -- daar start de app zelf
     STEMKAST_WACHTWOORD  wachtwoord voor toevoegen/verwijderen (leeg = open)
     MAX_UPLOAD_MB    maximale uploadgrootte (standaard 200)
 """
@@ -43,9 +44,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 HIER = Path(__file__).resolve().parent
-PUBLIC = HIER / "public"
+sys.path.insert(0, str(HIER))
+import paden  # noqa: E402
 
-sys.path.insert(0, str(HIER / "worker"))
+# Waar de programmabestanden staan: de projectmap, of de bundel van de
+# Windows-app. De gegevens (nummers, database, modellen) staan apart, zie
+# paden.data_map().
+BASIS = paden.basis_map()
+PUBLIC = BASIS / "public"
+
+sys.path.insert(0, str(BASIS / "worker"))
 import engines  # noqa: E402
 
 VERSIE = "1.4.0"
@@ -56,14 +64,14 @@ MOTOR_IDS = {m["id"] for m in engines.MOTOREN}
 AUDIO_EXT = {".wav", ".flac", ".ogg", ".oga", ".mp3", ".m4a", ".aac", ".opus", ".aiff", ".aif", ".wma"}
 CONVERTEER_EXT = {".mp3", ".m4a", ".aac", ".opus", ".wma", ".aiff", ".aif"}
 
-DATA_DIR = Path(os.environ.get("DATA_DIR", HIER / "media")).resolve()
+DATA_DIR = Path(os.environ.get("DATA_DIR", paden.data_map() / "media")).resolve()
 DB_PAD = DATA_DIR / "stemmenkast.db"
 NUMMERS = DATA_DIR / "nummers"
-CKPT = Path(os.environ.get("STEMKAST_CKPT", HIER / "models" / "deformer_s.pt")).resolve()
-# Let op: hier geen .resolve(). De python in een virtuele omgeving is een
-# symlink naar de systeem-python; resolve() volgt die en dan valt de omgeving
-# weg ("No module named 'soundfile'"). Maak het pad alleen absoluut.
-VENV_PY = Path(os.path.abspath(os.environ.get("STEMKAST_PY", str(HIER / ".venv" / "bin" / "python"))))
+CKPT = Path(os.environ.get("STEMKAST_CKPT",
+                           paden.data_map() / "models" / "deformer_s.pt")).resolve()
+# Welke python een werker start staat in paden.werker_commando(): los draaien
+# is dat de python van de virtuele omgeving (STEMKAST_PY), in de Windows-bundel
+# start de app zichzelf opnieuw met --werk.
 WACHTWOORD = os.environ.get("STEMKAST_WACHTWOORD", "").strip()
 MAX_UPLOAD = int(os.environ.get("MAX_UPLOAD_MB", "200")) * 1024 * 1024
 SESSIE_DAGEN = 120
@@ -298,10 +306,13 @@ def parse_multipart(body: bytes, content_type: str) -> dict[str, bytes]:
 
 def ffmpeg_naar_wav(bron: Path, doel: Path) -> bool:
     """Zet willekeurig audioformaat om naar 44.1 kHz stereo WAV."""
+    ffmpeg = paden.hulpmiddel("ffmpeg")
+    if not ffmpeg:
+        return False
     doel.parent.mkdir(parents=True, exist_ok=True)
     try:
         proc = subprocess.run(
-            ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(bron),
+            [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", str(bron),
              "-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le", str(doel)],
             capture_output=True, text=True, timeout=900,
         )
@@ -311,16 +322,29 @@ def ffmpeg_naar_wav(bron: Path, doel: Path) -> bool:
 
 
 def audio_duur(pad: Path) -> float:
-    """Duur via ffprobe; 0.0 als het niet lukt."""
+    """Duur via ffprobe, met soundfile als terugval; 0.0 als het niet lukt."""
+    ffprobe = paden.hulpmiddel("ffprobe")
+    if ffprobe:
+        try:
+            proc = subprocess.run(
+                [ffprobe, "-v", "error", "-show_entries", "format=duration",
+                 "-of", "default=nw=1:nk=1", str(pad)],
+                capture_output=True, text=True, timeout=60,
+            )
+            return round(float(proc.stdout.strip()), 2)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    # imageio-ffmpeg levert geen ffprobe; soundfile leest de meeste formaten zelf
+    # en anders blijft de duur gewoon op nul staan.
     try:
-        proc = subprocess.run(
-            ["ffprobe", "-v", "error", "-show_entries", "format=duration",
-             "-of", "default=nw=1:nk=1", str(pad)],
-            capture_output=True, text=True, timeout=60,
-        )
-        return round(float(proc.stdout.strip()), 2)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return 0.0
+        import soundfile as sf
+
+        info = sf.info(str(pad))
+        if info.frames and info.samplerate:
+            return round(float(info.frames) / float(info.samplerate), 2)
+    except Exception:
+        pass
+    return 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -364,13 +388,12 @@ class Werknemer(threading.Thread):
             motor = engines.motor(job.get("motor"))
             OPSLAG.werk_bij(job_id, status="bezig", procent=1,
                             melding=f"Model {motor['naam']} laden…", fout="")
-            commando = [
-                str(VENV_PY), str(HIER / "worker" / "separate.py"),
+            commando = paden.werker_commando("separate.py", [
                 "--input", str(input_pad),
                 "--outdir", str(map_),
                 "--engine", motor["id"],
                 "--ckpt", str(CKPT),
-            ]
+            ])
             status_pad = map_ / "status.json"
             if status_pad.exists():
                 status_pad.unlink()
@@ -719,8 +742,9 @@ class Afhandelaar(BaseHTTPRequestHandler):
                     return
                 BUNDEL_BEZIG.add(job_id)
             try:
-                commando = [str(VENV_PY), str(HIER / "worker" / "bundel.py"),
-                            "--jobmap", str(map_), "--modus", echte_modus, "--uit", str(wav if echte_modus == "meerkanaals" else doel)]
+                commando = paden.werker_commando("bundel.py", [
+                    "--jobmap", str(map_), "--modus", echte_modus,
+                    "--uit", str(wav if echte_modus == "meerkanaals" else doel)])
                 uitgang = subprocess.run(commando, cwd=str(HIER), capture_output=True,
                                          text=True, timeout=1800)
                 if uitgang.returncode != 0 or not doel.exists():

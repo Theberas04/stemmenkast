@@ -59,6 +59,32 @@ Dezelfde vaste volgorde bij de zware motor:
 > die met `scripts/seed-demo.py` door de app zelf zijn gescheiden (echte
 > Demucs-uitvoer).
 
+## Windows-app (.exe)
+
+Voor een gewone Windows-pc is er een kant-en-klare app: geen Python, geen
+installatie, geen container.
+
+**[Stemmenkast-Windows.zip downloaden](https://github.com/Theberas04/stemmenkast/releases/latest/download/Stemmenkast-Windows.zip)**
+(± 400 MB: PyTorch voor de CPU zit erin)
+
+Uitpakken en `Stemmenkast.exe` starten. De app zet zijn gegevens in
+`%LOCALAPPDATA%\Stemmenkast` (nummers, database, modellen en `app.log`) en opent
+je browser; het venster laat zien welk nummer bezig is en hoe ver het is.
+
+Wat je moet weten:
+
+* De eerste keer dat je een nummer scheidt, haalt de app het model op. Demucs
+  doet dat zelf; DeFormer haalt zijn checkpoint (± 184 MB) bij HuggingFace. Daarna
+  is er geen internet meer nodig.
+* De app draait op je eigen pc: er gaat niets naar buiten behalve dat ene
+  modelbestand.
+* Je kunt hem naast de Proxmox-versie gebruiken; het zijn dezelfde bestanden.
+
+De app wordt gebouwd in de bouwstraat (`windows/build_windows.bat`, gestart via
+de workflow *Windows build*) en getest op een echte Windows-machine: de zelftest
+start de server, haalt de pagina op en laat de gebundelde app in een eigen
+proces torch, demucs en deformer laden.
+
 ## Installeren op Proxmox (één regel)
 
 Draai dit op je Proxmox-host als root:

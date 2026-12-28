@@ -30,6 +30,9 @@ FILES=(
   worker/zuinig.py
   worker/engines.py
   worker/bundel.py
+  worker/modellen.py
+  worker/proef.py
+  paden.py
   public/index.html
   public/favicon.png
   public/assets/werdens-media-logo.png

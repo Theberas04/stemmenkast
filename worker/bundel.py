@@ -24,7 +24,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import engines  # noqa: E402
+import paden  # noqa: E402
 
 
 def lees_stembanden(jobmap: Path) -> list[dict]:
@@ -63,8 +65,12 @@ def meerkanaals(jobmap: Path, uit: Path) -> list[str]:
 
 def tracks(jobmap: Path, uit: Path) -> int:
     """Matroska met één benoemde audiotrack per stemband."""
+    ffmpeg = paden.hulpmiddel("ffmpeg")
+    if not ffmpeg:
+        sys.stderr.write("ffmpeg niet gevonden; losse tracks kunnen niet gemaakt worden.\n")
+        return 1
     stembanden = lees_stembanden(jobmap)
-    commando = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error"]
+    commando = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error"]
     for stem in stembanden:
         commando += ["-i", str(stem["pad"])]
     for i in range(len(stembanden)):

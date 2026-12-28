@@ -23,7 +23,9 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import engines  # noqa: E402
+import paden  # noqa: E402
 
 
 def schrijf_status(pad: Path, **velden) -> None:
@@ -51,9 +53,12 @@ def lees_duur_seconden(pad: Path) -> float:
 
 def _maak_preview(bron: Path, doel: Path) -> None:
     """Kleine MP3-versie van een stemband voor de speler in de browser."""
+    ffmpeg = paden.hulpmiddel("ffmpeg")
+    if not ffmpeg:
+        return
     try:
         subprocess.run(
-            ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", str(bron),
+            [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-i", str(bron),
              "-ac", "2", "-b:a", "192k", str(doel)],
             capture_output=True, timeout=900,
         )
@@ -177,9 +182,24 @@ def scheid_deformer(args, status_pad: Path, duur: float) -> int:
         return 2
 
     if not Path(args.ckpt).exists():
-        schrijf_status(status_pad, fase="fout", procent=0,
-                       melding=f"Checkpoint ontbreekt: {args.ckpt}")
-        return 2
+        # In de Windows-app is het checkpoint niet meegebundeld; haal het zelf op.
+        import modellen
+
+        ckpt_pad = Path(args.ckpt)
+        schrijf_status(status_pad, fase="laden", procent=2, duur=duur,
+                       melding=f"{ckpt_pad.name} ophalen…")
+
+        def voortgang(procent: int, tekst: str) -> None:
+            schrijf_status(status_pad, fase="laden", procent=min(4, max(2, procent // 25)),
+                           duur=duur, melding=tekst)
+
+        try:
+            ckpt_pad = modellen.zorg_voor_checkpoint(ckpt_pad, ckpt_pad.name, voortgang)
+        except Exception as fout:
+            schrijf_status(status_pad, fase="fout", procent=0,
+                           melding=f"Checkpoint ontbreekt en ophalen lukte niet: {fout}")
+            return 2
+        args.ckpt = ckpt_pad
 
     t0 = time.time()
     model = load_model(str(args.ckpt), device=args.device)
