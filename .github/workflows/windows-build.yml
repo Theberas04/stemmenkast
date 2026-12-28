@@ -15,7 +15,7 @@ concurrency:
 jobs:
   build:
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - name: Check out source
         uses: actions/checkout@v7
@@ -107,6 +107,33 @@ jobs:
           }
           if (-not $uit.versies.torch -or -not $uit.versies.demucs -or -not $uit.versies.deformer) {
             throw "The bundled app could not import torch, demucs and deformer."
+          }
+
+      - name: Prove a real separation in the packaged app
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $exe = Join-Path $env:GITHUB_WORKSPACE "dist\Stemmenkast\Stemmenkast.exe"
+          # vaste poort, zodat het proefscript weet waar het moet zijn
+          $env:STEMKAST_POORT = "8972"
+          $env:STEMKAST_OPEN_BROWSER = "0"
+          $info = New-Object System.Diagnostics.ProcessStartInfo
+          $info.FileName = $exe
+          $info.WorkingDirectory = Split-Path $exe
+          $info.UseShellExecute = $false
+          $proc = New-Object System.Diagnostics.Process
+          $proc.StartInfo = $info
+          [void]$proc.Start()
+          Write-Host "$(Get-Date -Format o) app gestart (pid $($proc.Id)); nu een echt nummer erdoor"
+          try {
+            # Dit is de zwaarste proef: een audiobestand door de motor, in een
+            # eigen werkerproces van de gebundelde app, met de stembanden op
+            # schijf. Demucs haalt zijn model hier voor het eerst op (~320 MB).
+            python scripts\proef-scheiding.py --basis "http://127.0.0.1:8972" --motor demucs --duur 8 --wacht 1200
+            if ($LASTEXITCODE -ne 0) { throw "De gebundelde app kon een nummer niet scheiden (exit $LASTEXITCODE)." }
+          } finally {
+            taskkill /PID $proc.Id /T /F | Out-Null
           }
 
       - name: Screenshot of the launcher window
