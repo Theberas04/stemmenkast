@@ -113,28 +113,7 @@ jobs:
         shell: pwsh
         continue-on-error: true
         run: |
-          $ErrorActionPreference = 'Stop'
-          $exe = Join-Path $env:GITHUB_WORKSPACE "dist\Stemmenkast\Stemmenkast.exe"
-          $png = Join-Path $env:GITHUB_WORKSPACE "venster.png"
-          $env:STEMKAST_POORT = "8971"
-          $info = New-Object System.Diagnostics.ProcessStartInfo
-          $info.FileName = $exe
-          $info.WorkingDirectory = Split-Path $exe
-          $info.UseShellExecute = $false
-          $proc = New-Object System.Diagnostics.Process
-          $proc.StartInfo = $info
-          [void]$proc.Start()
-          Start-Sleep -Seconds 25
-          Add-Type -AssemblyName System.Windows.Forms
-          Add-Type -AssemblyName System.Drawing
-          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
-          $g = [System.Drawing.Graphics]::FromImage($bmp)
-          $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
-          $bmp.Save($png, [System.Drawing.Imaging.ImageFormat]::Png)
-          $g.Dispose(); $bmp.Dispose()
-          taskkill /PID $proc.Id /T /F | Out-Null
-          Write-Host "screenshot: $png ($((Get-Item $png).Length) bytes)"
+          pwsh -NoProfile -File windows\maak-vensteropname.ps1 -Exe "dist\Stemmenkast\Stemmenkast.exe" -Uit "venster.png"
 
       - name: Upload screenshot
         uses: actions/upload-artifact@v7

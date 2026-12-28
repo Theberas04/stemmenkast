@@ -194,6 +194,10 @@ def launcher() -> int:
     voet.pack(anchor="w", side="bottom")
 
     def _open_browser(url: str) -> None:
+        # In de bouwstraat zetten we dit uit: daar is geen echte browser, en het
+        # welkomstscherm van Edge zou de schermafbeelding overschrijven.
+        if os.environ.get("STEMKAST_OPEN_BROWSER", "1").strip() in ("0", "nee", "false"):
+            return
         import webbrowser
 
         webbrowser.open(url)

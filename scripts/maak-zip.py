@@ -14,13 +14,19 @@ import zipfile
 from pathlib import Path
 
 # Wat er in de bundel moet zitten. De paden zijn relatief aan de app-map.
+# paden.py en de andere modules zitten in het PYZ-archief en bestaan niet als los
+# bestand; de werkers en de pagina worden als gegevens meegebundeld en dus wel.
 VERWACHT = [
     "Stemmenkast.exe",
     "_internal/public/index.html",
     "_internal/worker/separate.py",
     "_internal/worker/bundel.py",
     "_internal/worker/proef.py",
-    "_internal/paden.py",
+    "_internal/worker/engines.py",
+    "_internal/worker/modellen.py",
+    # de native muziekbibliotheek van soundfile: zonder deze start de app wel
+    # maar kan hij geen enkel audiobestand lezen
+    "_internal/_soundfile_data/libsndfile_x64.dll",
 ]
 
 
