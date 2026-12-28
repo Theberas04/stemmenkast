@@ -237,6 +237,30 @@ class UploadTests(unittest.TestCase):
         status, _, _ = json_verzoek("GET", f"/api/jobs/{job_id}")
         self.assertEqual(status, 404)
 
+    def test_half_ingelezen_opdracht_wordt_niet_opgepakt(self) -> None:
+        """De race die op Windows toesloeg.
+
+        Een opdracht wordt in de database gezet voordat het audiobestand is
+        omgezet. Stond die tussenstand als 'wacht' te boek, dan begon de werker
+        er meteen aan met een leeg invoerpad en klapte hij met
+        "soundfile.LibsndfileError: Error opening '': System error."
+        """
+        job_id = server.OPSLAG.voeg_toe("Half ingelezen", "Tester", "", "", "demucs")
+        job = server.OPSLAG.haal(job_id)
+        self.assertNotEqual(job["status"], "wacht", "een half ingelezen opdracht mag niet op wacht staan")
+        self.assertEqual(job["bestand"], "")
+        gevonden = server.Werknemer()._volgende()
+        if gevonden is not None:
+            self.assertTrue(gevonden.get("bestand"),
+                            "de werker pakte een opdracht zonder invoerbestand")
+
+    def test_inlezen_is_de_eerste_status(self) -> None:
+        # en de pagina hoort die tussenstand te benoemen
+        job_id = server.OPSLAG.voeg_toe("Tussenstand", "", "", "")
+        self.assertEqual(server.OPSLAG.haal(job_id)["melding"], "Inlezen…")
+        pagina = (server.PUBLIC / "index.html").read_text(encoding="utf-8")
+        self.assertIn('j.status === "nieuw"', pagina)
+
 
 class BestandTests(unittest.TestCase):
     def test_range_verzoek(self) -> None:

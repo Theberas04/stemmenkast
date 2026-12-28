@@ -266,6 +266,12 @@ def main(argv: list[str] | None = None) -> int:
     _HUIDIGE_MOTOR = engines.motor(args.engine)["id"]
     args.outdir.mkdir(parents=True, exist_ok=True)
     status_pad = args.outdir / "status.json"
+    # Zonder deze controle klapt een leeg of ontbrekend invoerpad pas diep in
+    # soundfile, met "Error opening '': System error." als enige uitleg.
+    if not str(args.input or "").strip() or not Path(args.input).is_file():
+        schrijf_status(status_pad, fase="fout", procent=0,
+                       melding=f"Geen invoerbestand: {args.input or '(leeg)'}")
+        return 2
     duur = lees_duur_seconden(args.input)
     schrijf_status(status_pad, fase="laden", procent=1, duur=duur, melding="Starten…")
 

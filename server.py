@@ -56,7 +56,7 @@ PUBLIC = BASIS / "public"
 sys.path.insert(0, str(BASIS / "worker"))
 import engines  # noqa: E402
 
-VERSIE = "1.5.0"
+VERSIE = "1.5.1"
 
 SLOTS: list[dict[str, str]] = engines.stembanden(engines.STANDAARD_MOTOR)
 SLOT_NAMEN = {s["slot"] for s in SLOTS}
@@ -129,12 +129,21 @@ class Opslag:
             self.db.execute(f"ALTER TABLE {tabel} ADD COLUMN {kolom} {soort}")
 
     def voeg_toe(self, titel: str, artiest: str, bestand: str, origineel: str,
-                 motor: str | None = None) -> int:
+                 motor: str | None = None, status: str = "nieuw",
+                 melding: str = "Inlezen…") -> int:
+        """Nieuwe opdracht, standaard met status 'nieuw'.
+
+        De werker pikt alleen 'wacht' op. Een opdracht wordt aangemaakt voordat
+        het audiobestand is omgezet, en toen die tussenstand als 'wacht' in de
+        database stond, begon de werker meteen aan een leeg invoerpad en klapte
+        hij met "soundfile.LibsndfileError: Error opening '': System error."
+        """
         with self._slot:
             cur = self.db.execute(
-                "INSERT INTO jobs (titel, artiest, bestand, origineel, motor, aangemaakt) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (titel, artiest, bestand, origineel, motor or engines.STANDAARD_MOTOR, nu()),
+                "INSERT INTO jobs (titel, artiest, bestand, origineel, motor, status, "
+                "melding, aangemaakt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (titel, artiest, bestand, origineel, motor or engines.STANDAARD_MOTOR,
+                 status, melding, nu()),
             )
             self.db.commit()
             nieuwe = cur.lastrowid
@@ -375,7 +384,10 @@ class Werknemer(threading.Thread):
         if self._bezig is not None:
             return None
         for job in reversed(OPSLAG.lijst()):
-            if job["status"] == "wacht":
+            # Alleen opdrachten die klaar zijn met inlezen. Zonder die eis pakt de
+            # werker een opdracht die net is aangemaakt maar waarvan het bestand
+            # nog wordt omgezet, en dan klapt hij op een leeg invoerpad.
+            if job["status"] == "wacht" and job.get("bestand"):
                 return job
         return None
 

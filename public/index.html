@@ -481,6 +481,7 @@ function statusLabel(j) {
   if (j.status === "klaar") return "Klaar · " + mmss(j.duur) + (j.seconden ? " · gescheiden in " + mmss(j.seconden) : "");
   if (j.status === "fout") return j.fout || "Mislukt";
   if (j.status === "bezig") return j.melding || "Bezig";
+  if (j.status === "nieuw") return j.melding || "Inlezen…";
   return "In de wachtrij";
 }
 function tekenNummers() {
