@@ -71,6 +71,10 @@ Uitpakken en `Stemmenkast.exe` starten. De app zet zijn gegevens in
 `%LOCALAPPDATA%\Stemmenkast` (nummers, database, modellen en `app.log`) en opent
 je browser; het venster laat zien welk nummer bezig is en hoe ver het is.
 
+Dit is dat venster, op een echte Windows-machine tijdens de bouw:
+
+![Het venster van de Windows-app](docs/img/08-windows-app.png)
+
 Wat je moet weten:
 
 * De eerste keer dat je een nummer scheidt, haalt de app het model op. Demucs
