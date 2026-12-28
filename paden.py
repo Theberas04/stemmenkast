@@ -94,7 +94,12 @@ def hulpmiddel(naam: str) -> str | None:
 
 
 def python_van_omgeving() -> Path:
-    """De python van de virtuele omgeving (los draaien)."""
+    """De python voor de werkers (alleen als we los draaien).
+
+    Eerst STEMKAST_PY, dan de virtuele omgeving van het project, en anders de
+    python die ons zelf draait -- zo werkt het ook in een kale installatie en in
+    de bouwstraat, waar geen .venv staat.
+    """
     eigen = os.environ.get("STEMKAST_PY")
     if eigen:
         return Path(os.path.abspath(eigen))
@@ -102,7 +107,10 @@ def python_van_omgeving() -> Path:
         pad = basis_map() / ".venv" / "bin" / naam
         if pad.exists():
             return pad
-    return basis_map() / ".venv" / "Scripts" / "python.exe"
+    schil = basis_map() / ".venv" / "Scripts" / "python.exe"
+    if schil.exists():
+        return schil
+    return Path(sys.executable)
 
 
 def werker_commando(script: str, argumenten: list[str]) -> list[str]:

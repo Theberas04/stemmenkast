@@ -18,16 +18,16 @@ jobs:
     timeout-minutes: 90
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           architecture: x64
 
       - name: Cache pip
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~\AppData\Local\pip\Cache
           key: pip-${{ runner.os }}-${{ hashFiles('windows/build_windows.bat') }}
@@ -38,6 +38,12 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
+          # De bundeltests starten een werker die numpy, soundfile en ffmpeg
+          # nodig heeft. Die zitten in de app ook; hier installeren en meetesten,
+          # zodat de tests op deze machine hetzelfde doen als bij de gebruiker.
+          python -m pip install --quiet numpy soundfile imageio-ffmpeg
+          $env:STEMKAST_FFMPEG = (python -c "import imageio_ffmpeg;print(imageio_ffmpeg.get_ffmpeg_exe())").Trim()
+          Write-Host "ffmpeg voor de tests: $env:STEMKAST_FFMPEG"
           python -m unittest discover -s test -v
           python -m compileall -q server.py paden.py worker windows scripts
 
@@ -131,7 +137,7 @@ jobs:
           Write-Host "screenshot: $png ($((Get-Item $png).Length) bytes)"
 
       - name: Upload screenshot
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         continue-on-error: true
         with:
           name: venster-screenshot
@@ -147,7 +153,7 @@ jobs:
           python scripts\maak-zip.py "dist\Stemmenkast" "Stemmenkast-Windows.zip"
 
       - name: Upload Windows package
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         continue-on-error: true
         with:
           name: Stemmenkast-Windows

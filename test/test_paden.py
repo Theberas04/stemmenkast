@@ -28,10 +28,21 @@ class LosTests(unittest.TestCase):
 
     def test_werker_gebruikt_omgeving(self) -> None:
         commando = paden.werker_commando("separate.py", ["--engine", "demucs"])
-        self.assertEqual(Path(commando[0]).name, "python")
-        self.assertTrue(commando[0].endswith(os.path.join(".venv", "bin", "python")))
+        # de python van de omgeving, of anders de python die ons draait
+        naam = Path(commando[0]).stem
+        self.assertEqual(naam, "python", commando[0])
+        self.assertIn("python", Path(commando[0]).name)
         self.assertEqual(Path(commando[1]).name, "separate.py")
         self.assertEqual(commando[2:], ["--engine", "demucs"])
+
+    def test_werker_zonder_omgeving_valt_terug_op_deze_python(self) -> None:
+        bewaar = paden.python_van_omgeving
+        paden.python_van_omgeving = lambda: Path(sys.executable)  # type: ignore[assignment]
+        try:
+            commando = paden.werker_commando("bundel.py", [])
+        finally:
+            paden.python_van_omgeving = bewaar  # type: ignore[assignment]
+        self.assertEqual(commando[0], sys.executable)
 
     def test_werker_bestand(self) -> None:
         self.assertTrue(paden.werker_bestand("separate.py").exists())
