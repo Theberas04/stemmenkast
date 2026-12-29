@@ -615,6 +615,58 @@ class CudaSplitsTests(unittest.TestCase):
             self.assertEqual(m.splits(app, Path(tmp) / "uit"), 1)
 
 
+class VersmalTests(unittest.TestCase):
+    """Wat uit de GPU-bundel weggelaten mag worden, mag niets breken.
+
+    Uit de importtabellen van torch_cuda.dll blijkt dat cublas, cublasLt, cudnn,
+    cufft, cusolver, cusparse en nvrtc er hard in staan. Wat weg mag is de
+    reserveversie van nvrtc en cuSOLVER voor meerdere kaarten. Deze test houdt
+    die grens vast: haalt iemand te veel weg, dan valt de app stil terug op de
+    processor en dat merk je pas bij de gebruiker.
+    """
+
+    @staticmethod
+    def _laad():
+        import importlib.util
+        pad = HIER / "scripts" / "versmal.py"
+        spec = importlib.util.spec_from_file_location("versmal", pad)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def _bundel(self, map_: Path) -> Path:
+        lib = map_ / "_internal" / "torch" / "lib"
+        lib.mkdir(parents=True)
+        for naam in ("cublas64_13.dll", "cublasLt64_13.dll", "cudnn64_9.dll",
+                     "cufft64_12.dll", "cusolver64_12.dll", "cusparse64_12.dll",
+                     "nvrtc64_130_0.dll", "torch_cuda.dll", "torch_cpu.dll"):
+            (lib / naam).write_bytes(b"0" * 100)
+        for naam in ("nvrtc64_130_0.alt.dll", "cusolverMg64_12.dll"):
+            (lib / naam).write_bytes(b"0" * 200)
+        return lib
+
+    def test_haalt_alleen_het_overtollige_weg(self) -> None:
+        m = self._laad()
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = self._bundel(Path(tmp) / "app")
+            self.assertEqual(m.versmal(Path(tmp) / "app"), 0)
+            over = {p.name for p in lib.iterdir()}
+            self.assertNotIn("nvrtc64_130_0.alt.dll", over)
+            self.assertNotIn("cusolverMg64_12.dll", over)
+            # de gewone nvrtc moet blijven: die staat hard in torch_cuda.dll
+            self.assertIn("nvrtc64_130_0.dll", over)
+            for naam in ("cublas64_13.dll", "cudnn64_9.dll", "cusolver64_12.dll",
+                         "cusparse64_12.dll", "cufft64_12.dll", "torch_cuda.dll"):
+                self.assertIn(naam, over)
+
+    def test_ontbrekende_bibliotheek_is_een_fout(self) -> None:
+        m = self._laad()
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = self._bundel(Path(tmp) / "app")
+            (lib / "cublas64_13.dll").unlink()
+            self.assertEqual(m.versmal(Path(tmp) / "app"), 1)
+
+
 class ZipLimietTests(unittest.TestCase):
     """Een release-asset mag niet groter zijn dan 2 GB (GitHub weigert dat).
 

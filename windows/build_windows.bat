@@ -69,5 +69,13 @@ if not exist "dist\Stemmenkast\Stemmenkast.exe" (
   echo De exe is niet gebouwd.
   exit /b 1
 )
+
+REM Wat bewezen niet nodig is eruit: dat scheelt ruim 100 MB in de ZIP. Alleen
+REM bij de cuda-variant, want alleen daar zitten die bibliotheken in. versmal.py
+REM controleert daarna dat alles wat torch bij het laden eist er nog is.
+if /I "%SOORT%"=="cuda" (
+  %PYTHON% scripts\versmal.py dist\Stemmenkast || exit /b 1
+)
+
 echo Klaar: dist\Stemmenkast\Stemmenkast.exe (%SOORT%)
 endlocal
