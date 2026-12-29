@@ -36,6 +36,11 @@ echo === Bibliotheken (%SOORT%) ===
 %PYTHON% -m pip install --upgrade pip wheel setuptools || exit /b 1
 %PYTHON% -m pip install --index-url %TORCH_INDEX% torch torchaudio || exit /b 1
 %PYTHON% -m pip install numpy soundfile demucs imageio-ffmpeg pyinstaller || exit /b 1
+REM pywebview + pythonnet: daarmee opent de app een eigen venster met WebView2
+REM in plaats van de browser. Ontbreekt WebView2 op de pc van de gebruiker, dan
+REM valt de app zelf terug op de browser -- zie _eigen_venster() in
+REM windows\stemmenkast_app.py.
+%PYTHON% -m pip install pywebview pythonnet || exit /b 1
 %PYTHON% -m pip install --no-deps "deformer @ git+https://github.com/facebookresearch/DeFormer.git@main" || exit /b 1
 
 %PYTHON% -c "import torch; print('torch', torch.__version__, 'cuda', torch.version.cuda)"
@@ -58,6 +63,10 @@ if /I "%SOORT%"=="cuda" set NVIDIA=--collect-binaries nvidia
   --collect-binaries imageio_ffmpeg ^
   --collect-all deformer ^
   --collect-all demucs ^
+  --collect-all webview ^
+  --collect-all clr_loader ^
+  --collect-all pythonnet ^
+  --hidden-import clr ^
   %NVIDIA% ^
   --hidden-import paden ^
   --hidden-import engines ^

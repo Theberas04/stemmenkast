@@ -325,7 +325,8 @@ const STEM_KLEUREN = {
 };
 
 const STAAT = { motoren: [], stems: [], jobs: [], actiefId: null, ingelogd: true,
-                wachtwoordVereist: false, gekozenMotor: "demucs", grafischeKaart: "" };
+                wachtwoordVereist: false, gekozenMotor: "demucs", grafischeKaart: "",
+                proef: {} };
 let MIX = null;
 let mixTimer = null;
 let nummerTimer = null;
@@ -360,30 +361,49 @@ function motorNaam(id) {
   return m ? m.naam : (id || "—");
 }
 
-// Wat deze machine gebruikt om te rekenen. De waarheid komt uit de opdrachten
-// zelf (daar schrijft de werker zijn apparaat in), niet uit een aanname -- de
-// processorversie van torch ziet een grafische kaart namelijk niet.
+// Wat deze machine gebruikt om te rekenen. Drie dingen spelen mee, en ze zeggen
+// niet hetzelfde:
+//  * wat deze versie van de app kan  -- uit proef.py, dat de werker bij het
+//    starten één keer draait (de webserver laadt torch zelf niet);
+//  * wat Windows toestaat          -- torch.cuda.is_available();
+//  * wat er echt gebeurd is        -- het apparaat in de laatste opdracht.
+// Zonder het eerste zei de pagina tegen de gebruiker 'deze versie rekent op de
+// processor', ook als dat niet waar was: er was immers nog geen opdracht geweest.
 function apparaatTekst() {
   const kaart = STAAT.grafischeKaart || "";
-  const gedaan = (STAAT.jobs || []).filter(j => j.apparaat);
-  const gebruikt = gedaan.length ? gedaan[0].apparaat : "";
+  const proef = STAAT.proef || {};
   // Een pc heeft vaak ook een ingebouwde Intel-kaart; noem de echte kaart, niet
   // de hele lijst. Anders leest het als 'er zit een kaart in, maar welke?'
   const losse = kaart.split(";").map(s => s.trim()).filter(Boolean);
   const echte = losse.find(k => /nvidia|geforce|rtx|gtx|radeon|quadro|arc/i.test(k)) || "";
-  const naam = echte || kaart;
-  if (gebruikt === "cuda" || gebruikt === "mps") {
+  const naam = proef.kaart || echte || kaart;
+  const gedaan = (STAAT.jobs || []).filter(j => j.apparaat);
+  const gebruikt = gedaan.length ? gedaan[0].apparaat : "";
+
+  if (!Object.keys(proef).length) {
+    return " Aan het kijken waarop deze pc kan rekenen…";
+  }
+  const kanCuda = !!(proef.cuda && !String(proef.cuda).startsWith("FOUT"));
+  const magCuda = String(proef.cuda_beschikbaar).toLowerCase() === "true";
+
+  if (kanCuda && magCuda) {
+    return " Rekenen gebeurt op de grafische kaart" + (naam ? " (" + naam + ")" : "") +
+      " — CUDA " + proef.cuda + ".";
+  }
+  if (kanCuda && !magCuda) {
+    return " Deze versie kan de grafische kaart gebruiken (CUDA " + proef.cuda +
+      "), maar krijgt hem niet: meestal is het NVIDIA-stuurprogramma te oud voor " +
+      "deze CUDA-versie. Er wordt nu op de processor gerekend — werk je " +
+      "stuurprogramma bij via nvidia.com/drivers.";
+  }
+  if (gebruikt === "mps") {
     return " Rekenen gebeurt op de grafische kaart" + (naam ? " (" + naam + ")" : "") + ".";
   }
   if (naam) {
-    return " Er zit een grafische kaart in deze pc (" + naam +
-      "), maar deze versie rekent op de processor.";
+    return " Deze versie rekent op de processor; er zit wel een grafische kaart in " +
+      "deze pc (" + naam + "). Voor de kaart heb je de versie met CUDA nodig.";
   }
-  if (kaart) {
-    return " Er is een grafische kaart gevonden (" + kaart +
-      "), maar deze versie rekent op de processor.";
-  }
-  return " Geen grafische kaart gevonden: rekenen gebeurt op de processor.";
+  return " Deze versie rekent op de processor; er is geen grafische kaart gevonden.";
 }
 
 function toonApparaat() {
@@ -868,6 +888,7 @@ async function laadSessie() {
     STAAT.ingelogd = !!data.ingelogd;
     STAAT.gekozenMotor = (STAAT.motoren.find(m => m.standaard) || STAAT.motoren[0] || {}).id || "demucs";
     STAAT.grafischeKaart = data.grafischeKaart || "";
+    STAAT.proef = data.proef || {};
     $("#versie").textContent = "v" + data.versie;
   } catch (e) { meld("Kon de app niet laden", true); return; }
   tekenMotoren();
@@ -896,10 +917,23 @@ function uitloggen() {
 }
 
 // ---------- start ----------
+// De werker onderzoekt op de achtergrond waarop deze pc kan rekenen; daar hoort
+// een torch-import bij, dus dat duurt even. Zolang het antwoord er nog niet is,
+// blijven we kijken -- daarna nooit meer.
+function volgProef() {
+  if (Object.keys(STAAT.proef || {}).length) return;
+  api("/api/stems").then(d => {
+    STAAT.proef = (d && d.proef) || {};
+    if (d && d.grafischeKaart && !STAAT.grafischeKaart) STAAT.grafischeKaart = d.grafischeKaart;
+    toonApparaat();
+    if (!Object.keys(STAAT.proef).length) setTimeout(volgProef, 5000);
+  }).catch(() => setTimeout(volgProef, 5000));
+}
+
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
 }
-laadSessie().then(() => { laadNummers(); startNummerTimer(); });
+laadSessie().then(() => { laadNummers(); startNummerTimer(); volgProef(); });
 </script>
 </body>
 </html>

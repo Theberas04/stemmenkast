@@ -21,6 +21,7 @@ import unittest
 import uuid
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 HIER = Path(__file__).resolve().parent.parent
 TMP = tempfile.mkdtemp(prefix="stemmenkast-test-")
@@ -542,6 +543,33 @@ class ApparaatTests(unittest.TestCase):
         _, _, data = json_verzoek("GET", "/api/stems")
         self.assertIn("grafischeKaart", data)
         self.assertIsInstance(data["grafischeKaart"], str)
+        # En of deze bouw de kaart kán gebruiken, los van een opdracht: zonder
+        # dat wist de pagina het alleen van een afgeronde opdracht en zei hij
+        # 'deze versie rekent op de processor' ook als dat niet waar was.
+        self.assertIn("proef", data)
+        self.assertIsInstance(data["proef"], dict)
+
+    def test_pagina_verzint_niets_over_de_kaart(self) -> None:
+        """'Deze versie kan het niet' en 'deze pc laat het niet toe' zijn niet hetzelfde."""
+        pagina = (server.PUBLIC / "index.html").read_text(encoding="utf-8")
+        self.assertIn("function apparaatTekst", pagina)
+        # wat deze bouw kan, uit proef.py ...
+        self.assertIn("proef.cuda", pagina)
+        self.assertIn("cuda_beschikbaar", pagina)
+        # ... met de eerlijke tussenstand zolang dat nog niet bekend is
+        self.assertIn("Aan het kijken waarop deze pc kan rekenen", pagina)
+        # en bij een te oud stuurprogramma hoort er te staan wat je eraan doet
+        self.assertIn("nvidia.com/drivers", pagina)
+        # de ingebouwde Intel-kaart mag niet als 'de' kaart genoemd worden
+        self.assertIn("nvidia|geforce|rtx", pagina)
+
+    def test_onderzoek_meldt_een_mislukking(self) -> None:
+        """Als de werker niet te starten is, mag dat niet stil blijven."""
+        with mock.patch.object(server, "PROEF", {}):
+            with mock.patch.object(server.paden, "werker_commando",
+                                   side_effect=OSError("geen python")):
+                server.onderzoek_apparaat()
+            self.assertIn("fout", server.PROEF)
 
     def test_apparaat_komt_bij_de_opdracht(self) -> None:
         job_id = server.OPSLAG.voeg_toe("Op de kaart", "", "", "")
@@ -553,13 +581,6 @@ class ApparaatTests(unittest.TestCase):
                        encoding="utf-8")
         server.Werknemer()._lees_status(job_id, pad)
         self.assertEqual(server.OPSLAG.haal(job_id)["apparaat"], "cuda")
-
-    def test_pagina_verzint_niets_over_de_kaart(self) -> None:
-        pagina = (server.PUBLIC / "index.html").read_text(encoding="utf-8")
-        self.assertIn("function apparaatTekst", pagina)
-        self.assertIn("maar deze versie rekent op de processor", pagina)
-        # de ingebouwde Intel-kaart mag niet als 'de' kaart genoemd worden
-        self.assertIn("nvidia|geforce|rtx", pagina)
 
 
 class CudaSplitsTests(unittest.TestCase):

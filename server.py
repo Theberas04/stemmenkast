@@ -56,7 +56,7 @@ PUBLIC = BASIS / "public"
 sys.path.insert(0, str(BASIS / "worker"))
 import engines  # noqa: E402
 
-VERSIE = "1.6.2"
+VERSIE = "1.7.0"
 
 SLOTS: list[dict[str, str]] = engines.stembanden(engines.STANDAARD_MOTOR)
 SLOT_NAMEN = {s["slot"] for s in SLOTS}
@@ -661,6 +661,7 @@ class Afhandelaar(BaseHTTPRequestHandler):
                 "motoren": engines.motoren(),
                 "volgorde": engines.VOLGORDE,
                 "grafischeKaart": paden.grafische_kaart(),
+                "proef": dict(PROEF),
                 "versie": VERSIE,
                 "wachtwoordVereist": bool(WACHTWOORD),
                 "ingelogd": self._ingelogd(),
@@ -1056,6 +1057,54 @@ def lokaal_adres(host: str, poort: int) -> str:
     return f"http://<server-ip>:{poort}"
 
 
+# ---------------------------------------------------------------------------
+# Waarop kan er gerekend worden?
+# ---------------------------------------------------------------------------
+# De webserver hoort torch niet te laden -- dat duurt seconden en hij heeft het
+# nergens anders voor nodig. Daarom vragen we het één keer aan de werker, op de
+# achtergrond. Die meldt of deze bouw CUDA aan boord heeft, of de kaart ook
+# bruikbaar is en hoe hij heet: precies wat de pagina nodig heeft om eerlijk te
+# zijn over waarop er gerekend wordt.
+#
+# Zonder dit wist de pagina het alleen van een afgeronde opdracht, en zolang er
+# nog niets gescheiden was zei hij tegen de gebruiker 'deze versie rekent op de
+# processor' -- ook in de versie met grafische kaart.
+PROEF: dict = {}
+PROEF_SLOT = threading.Lock()
+
+
+def onderzoek_apparaat() -> None:
+    doel = DATA_DIR / "proef.json"
+    try:
+        doel.unlink(missing_ok=True)
+        uit = subprocess.run(
+            paden.werker_commando("proef.py", ["--out", str(doel)]),
+            capture_output=True, text=True, timeout=900,
+        )
+    except (OSError, subprocess.SubprocessError) as fout:
+        with PROEF_SLOT:
+            PROEF.clear()
+            PROEF["fout"] = f"{type(fout).__name__}: {fout}"
+        return
+    gegevens: dict = {}
+    if doel.exists():
+        try:
+            gegevens = json.loads(doel.read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            gegevens = {}
+    if not gegevens:
+        gegevens = {"fout": ((uit.stderr or "") + (uit.stdout or "")
+                             or "geen antwoord").strip()[-300:]}
+    with PROEF_SLOT:
+        PROEF.clear()
+        PROEF.update(gegevens)
+
+
+def start_onderzoek() -> None:
+    """Laat het onderzoek op de achtergrond lopen; de pagina wacht er niet op."""
+    threading.Thread(target=onderzoek_apparaat, name="apparaat", daemon=True).start()
+
+
 def main() -> int:
     global OPSLAG
     host = os.environ.get("HOST", "0.0.0.0")
@@ -1065,6 +1114,8 @@ def main() -> int:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     NUMMERS.mkdir(parents=True, exist_ok=True)
     OPSLAG = Opslag(DB_PAD)
+    # Eén keer vragen waarop deze machine kan rekenen; de pagina wacht er niet op.
+    start_onderzoek()
 
     if not CKPT.exists():
         sys.stderr.write(

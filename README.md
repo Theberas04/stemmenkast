@@ -87,9 +87,15 @@ niets mee behalve schijfruimte. De app laat onderaan de pagina zien wat hij
 gebruikt, en met `STEMKAST_APPARAAT` (of `--device`) forceer je `cpu`, `cuda` of
 `mps`.
 
-Uitpakken en `Stemmenkast.exe` starten. De app zet zijn gegevens in
-`%LOCALAPPDATA%\Stemmenkast` (nummers, database, modellen en `app.log`) en opent
-je browser; het venster laat zien welk nummer bezig is en hoe ver het is.
+Uitpakken en `Stemmenkast.exe` starten. De app opent **een eigen venster** (geen
+browser eromheen): dat is WebView2, de engine die ook in Edge zit, maar dan als
+onderdeel van de app. Je gegevens komen in `%LOCALAPPDATA%\Stemmenkast` (nummers,
+database, modellen en `app.log`).
+
+Onderaan de pagina staat waarop er gerekend wordt, en dat is geen gok: de app
+vraagt het bij het starten aan de werker. Staat er dat je grafische kaart niet
+gebruikt wordt terwijl je er wel een hebt, dan zegt hij erbij waarom — meestal is
+het NVIDIA-stuurprogramma te oud voor de CUDA-versie van deze app.
 
 Dit is dat venster, op een echte Windows-machine tijdens de bouw:
 

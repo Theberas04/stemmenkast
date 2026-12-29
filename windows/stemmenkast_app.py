@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Stemmenkast voor Windows: één venster dat de app start en de browser opent.
+"""Stemmenkast voor Windows: de app in een eigen venster, geen browser eromheen.
 
 Deze module is het toegangspunt van de .exe en doet drie dingen:
 
-* ``Stemmenkast.exe``               -- start de server en toont het venster;
+* ``Stemmenkast.exe``               -- start de server en toont de app in een
+  eigen venster (WebView2); lukt dat niet, dan opent hij de browser;
 * ``Stemmenkast.exe --werk <script>``  -- draait een werker in dit proces; de
   server start zijn werkers zo, want in een bundel is er geen aparte python;
 * ``Stemmenkast.exe --selftest <rapport>`` -- controleert de gebundelde app en
@@ -144,12 +145,54 @@ def haal_json(poort: int, pad: str) -> dict | None:
 # ---------------------------------------------------------------------------
 # Venster
 # ---------------------------------------------------------------------------
-def launcher() -> int:
+def _melding(titel: str, tekst: str) -> None:
+    """Klein foutvenster; valt terug op het logbestand als tkinter niet kan."""
+    try:
+        import tkinter as tk
+        from tkinter import messagebox
+
+        wortel = tk.Tk()
+        wortel.withdraw()
+        messagebox.showerror(titel, tekst)
+        wortel.destroy()
+    except Exception:
+        log(f"{titel}: {tekst}")
+
+
+def _eigen_venster(adres: str) -> bool:
+    """De app in een eigen venster, zonder browser eromheen.
+
+    Op Windows is dat WebView2 (de engine van Edge, maar als onderdeel van de
+    app): geen adresbalk, geen tabbladen, geen Chrome die op de voorgrond komt.
+    Lukt het niet -- geen WebView2 op deze pc, of pywebview niet meegebundeld --
+    dan geven we False terug en opent de aanroeper de browser, zodat je nooit met
+    een leeg scherm zit.
+    """
+    if os.environ.get("STEMKAST_EIGEN_VENSTER", "1").strip().lower() in ("0", "nee", "false"):
+        log("eigen venster staat uit (STEMKAST_EIGEN_VENSTER)")
+        return False
+    try:
+        import webview  # noqa: PLC0415
+    except Exception as fout:
+        log(f"pywebview niet beschikbaar: {type(fout).__name__}: {fout}")
+        return False
+    try:
+        webview.create_window(VENSTER_TITEL, adres, width=1200, height=820,
+                              min_size=(760, 560), text_select=True)
+        # webview.start() blokkeert tot het venster dichtgaat: sluiten is dus
+        # meteen stoppen, precies wat je van een app verwacht.
+        webview.start()
+        log("venster gesloten")
+        return True
+    except Exception as fout:
+        log(f"eigen venster mislukt: {type(fout).__name__}: {fout}")
+        return False
+
+
+def _hulpvenster(adres: str, poort: int) -> int:
+    """Noodoplossing: een klein venster dat de browser opent en de voortgang toont."""
     import tkinter as tk
     from tkinter import messagebox
-
-    poort = int(os.environ.get("STEMKAST_POORT") or 0) or vrije_poort()
-    adres = f"http://127.0.0.1:{poort}"
 
     root = tk.Tk()
     root.title(VENSTER_TITEL)
@@ -166,8 +209,9 @@ def launcher() -> int:
     tk.Label(kader, text=VENSTER_TITEL, font=("Segoe UI", 17, "bold")).pack(anchor="w")
     uitleg = tk.Label(
         kader, justify="left", wraplength=breed - 60, fg="#44536b",
-        text=("De app draait op je eigen pc. Hij opent zo je browser; laat dit "
-              "venster openstaan zolang je hem gebruikt."))
+        text=("Deze pc kon geen eigen venster openen (meestal ontbreekt WebView2), "
+              "dus draait de app nu in je browser. Laat dit venster openstaan "
+              "zolang je hem gebruikt."))
     uitleg.pack(anchor="w", pady=(6, 14))
 
     status = tk.Label(kader, text="Bezig met starten…", justify="left",
@@ -193,23 +237,6 @@ def launcher() -> int:
               "(Demucs automatisch; DeFormer zo'n 184 MB). Dat gebeurt één keer."))
     voet.pack(anchor="w", side="bottom")
 
-    def _open_browser(url: str) -> None:
-        # In de bouwstraat zetten we dit uit: daar is geen echte browser, en het
-        # welkomstscherm van Edge zou de schermafbeelding overschrijven.
-        if os.environ.get("STEMKAST_OPEN_BROWSER", "1").strip() in ("0", "nee", "false"):
-            return
-        import webbrowser
-
-        webbrowser.open(url)
-
-    def _open_map() -> None:
-        doel = PADEN.data_map() / "media"
-        doel.mkdir(parents=True, exist_ok=True)
-        try:
-            os.startfile(str(doel))  # type: ignore[attr-defined]
-        except Exception as fout:
-            messagebox.showinfo(VENSTER_TITEL, f"De map staat op:\n{doel}\n\n({fout})")
-
     def tik() -> None:
         gegevens = haal_json(poort, "/api/jobs")
         if gegevens:
@@ -222,35 +249,58 @@ def launcher() -> int:
                                    f"{melding}" + (f" ({procent}%)" if procent is not None else ""))
         root.after(2000, tik)
 
-    def gestart() -> None:
-        status.config(text=f"De app draait op {adres}", fg="#1c7a4a")
-        open_knop.config(state="normal")
-        log(f"server draait op {adres}")
-        _open_browser(adres)
-        root.after(2000, tik)
-
-    def mislukt(tekst: str) -> None:
-        status.config(text="De app kon niet starten", fg="#a4262c")
-        detail.config(text=tekst + f"\nLogbestand: {PADEN.data_map() / 'app.log'}")
-
-    def start() -> None:
-        try:
-            start_server(poort)
-        except Exception as fout:
-            mislukt(str(fout))
-            return
-        if wacht_op_server(poort, 60):
-            root.after(0, gestart)
-        else:
-            root.after(0, lambda: mislukt("De server antwoordde niet binnen een minuut."))
-
-    log(f"{APP_NAAM} gestart (bevroren={PADEN.is_bevroren()}, data={PADEN.data_map()})")
-    threading.Thread(target=start, name="starter", daemon=True).start()
+    status.config(text=f"De app draait op {adres}", fg="#1c7a4a")
+    open_knop.config(state="normal")
+    _open_browser(adres)
+    root.after(2000, tik)
     try:
         root.mainloop()
     except KeyboardInterrupt:
         pass
     return 0
+
+
+def _open_browser(url: str) -> None:
+    # In de bouwstraat zetten we dit uit: daar is geen echte browser, en het
+    # welkomstscherm van Edge zou de schermafbeelding overschrijven.
+    if os.environ.get("STEMKAST_OPEN_BROWSER", "1").strip().lower() in ("0", "nee", "false"):
+        return
+    import webbrowser
+
+    webbrowser.open(url)
+
+
+def _open_map() -> None:
+    doel = PADEN.data_map() / "media"
+    doel.mkdir(parents=True, exist_ok=True)
+    try:
+        os.startfile(str(doel))  # type: ignore[attr-defined]
+    except Exception as fout:
+        _melding(VENSTER_TITEL, f"De map staat op:\n{doel}\n\n({fout})")
+
+
+def launcher() -> int:
+    """Start de server en toon de app in een eigen venster."""
+    poort = int(os.environ.get("STEMKAST_POORT") or 0) or vrije_poort()
+    adres = f"http://127.0.0.1:{poort}"
+    log(f"{APP_NAAM} gestart (bevroren={PADEN.is_bevroren()}, data={PADEN.data_map()})")
+
+    try:
+        start_server(poort)
+    except Exception as fout:
+        _melding(VENSTER_TITEL, f"De app kon niet starten:\n{fout}\n\n"
+                                f"Logbestand: {PADEN.data_map() / 'app.log'}")
+        return 1
+    if not wacht_op_server(poort, 60):
+        _melding(VENSTER_TITEL, "De server antwoordde niet binnen een minuut.\n\n"
+                                f"Logbestand: {PADEN.data_map() / 'app.log'}")
+        return 1
+    log(f"server draait op {adres}")
+
+    if _eigen_venster(adres):
+        return 0
+    log("eigen venster niet gelukt; ik val terug op de browser")
+    return _hulpvenster(adres, poort)
 
 
 def _stop(root) -> None:  # pragma: no cover - venster
@@ -396,6 +446,21 @@ def selftest(rapport_pad: Path) -> int:
                 rapport.fout("stack", f"{naam}: {waarde or 'ontbreekt'}")
                 rapport.klaar(False)
                 return 1
+
+        rapport.stap("venster")
+        # De app hoort een eigen venster te openen (WebView2), niet de browser.
+        # Lukt dat niet, dan valt hij terug op de browser -- maar dan willen we
+        # het hier weten, niet bij de gebruiker.
+        try:
+            import webview  # noqa: PLC0415
+            import webview.platforms.winforms  # noqa: F401,PLC0415
+
+            rapport.klaar(False, webview=str(getattr(webview, "__version__", "?")))
+        except Exception as fout:
+            rapport.fout("venster", f"pywebview (of pythonnet) niet meegebundeld: "
+                                    f"{type(fout).__name__}: {fout}")
+            rapport.klaar(False)
+            return 1
 
         rapport.stap("klaar")
         rapport.klaar(True)
