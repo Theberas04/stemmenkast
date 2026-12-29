@@ -1,26 +1,53 @@
 @echo off
 REM Bouwt de Windows-app van Stemmenkast (--onedir) met PyInstaller.
 REM
-REM Draaien vanuit de projectmap:  windows\build_windows.bat
+REM   windows\build_windows.bat            # processor (kleiner)
+REM   windows\build_windows.bat cuda       # met CUDA voor een NVIDIA-kaart
+REM
 REM De omgeving mag leeg zijn: dit script installeert alles zelf.
 setlocal
 cd /d "%~dp0.."
+
+set SOORT=%1
+if "%SOORT%"=="" set SOORT=cpu
+if /I "%SOORT%"=="gpu" set SOORT=cuda
+if /I "%SOORT%"=="cpu" goto :soort_ok
+if /I "%SOORT%"=="cuda" goto :soort_ok
+echo Onbekende soort '%SOORT%' (kies cpu of cuda).
+exit /b 2
+:soort_ok
 
 if "%PYTHON%"=="" set PYTHON=python
 echo === Python ===
 %PYTHON% -V || exit /b 1
 
-echo === Bibliotheken ===
+REM De index-url bepaalt of torch een grafische kaart kan gebruiken. cu126 werkt
+REM op elke NVIDIA-kaart met een redelijk recente stuurprogramma-versie; kan
+REM torch de kaart niet gebruiken, dan rekent de app gewoon op de processor.
+if /I "%SOORT%"=="cuda" (
+  set TORCH_INDEX=https://download.pytorch.org/whl/cu126
+) else (
+  set TORCH_INDEX=https://download.pytorch.org/whl/cpu
+)
+
+echo === Bibliotheken (%SOORT%) ===
 %PYTHON% -m pip install --upgrade pip wheel setuptools || exit /b 1
-%PYTHON% -m pip install --index-url https://download.pytorch.org/whl/cpu torch torchaudio || exit /b 1
+%PYTHON% -m pip install --index-url %TORCH_INDEX% torch torchaudio || exit /b 1
 %PYTHON% -m pip install numpy soundfile demucs imageio-ffmpeg pyinstaller || exit /b 1
 %PYTHON% -m pip install --no-deps "deformer @ git+https://github.com/facebookresearch/DeFormer.git@main" || exit /b 1
+
+%PYTHON% -c "import torch; print('torch', torch.__version__, 'cuda', torch.version.cuda)"
 
 echo === Bouwen ===
 REM --onedir en niet --onefile: een een-bestand-exe van dit formaat (torch!)
 REM duurt minuten bij elke start en kan zichzelf niet vervangen.
 set ICON=
 if exist "public\favicon.ico" set ICON=--icon "public\favicon.ico"
+
+REM De CUDA-bibliotheken van NVIDIA zitten in losse pakketten; die moeten er
+REM expliciet bij, anders start de app wel maar vindt hij zijn kaart niet.
+set NVIDIA=
+if /I "%SOORT%"=="cuda" set NVIDIA=--collect-binaries nvidia
 
 %PYTHON% -m PyInstaller --noconfirm --clean --onedir --windowed --name "Stemmenkast" ^
   %ICON% ^
@@ -29,6 +56,7 @@ if exist "public\favicon.ico" set ICON=--icon "public\favicon.ico"
   --collect-binaries imageio_ffmpeg ^
   --collect-all deformer ^
   --collect-all demucs ^
+  %NVIDIA% ^
   --hidden-import paden ^
   --hidden-import engines ^
   --hidden-import modellen ^
@@ -39,5 +67,5 @@ if not exist "dist\Stemmenkast\Stemmenkast.exe" (
   echo De exe is niet gebouwd.
   exit /b 1
 )
-echo Klaar: dist\Stemmenkast\Stemmenkast.exe
+echo Klaar: dist\Stemmenkast\Stemmenkast.exe (%SOORT%)
 endlocal

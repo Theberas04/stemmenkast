@@ -2,6 +2,15 @@ name: Windows build
 
 on:
   workflow_dispatch:
+    inputs:
+      variant:
+        description: "cpu = processor (kleiner), cuda = met grafische kaart (NVIDIA)"
+        required: true
+        default: cpu
+        type: choice
+        options:
+          - cpu
+          - cuda
 
 permissions:
   # de build zet zijn ZIP als release-asset neer; dat overleeft het quotum van
@@ -50,7 +59,7 @@ jobs:
       - name: Build Windows app
         shell: pwsh
         run: |
-          cmd /c windows\build_windows.bat
+          cmd /c windows\build_windows.bat ${{ inputs.variant }}
           if ($LASTEXITCODE -ne 0) { throw "Windows build failed with exit code $LASTEXITCODE" }
 
       - name: Self-test the packaged app
@@ -108,6 +117,19 @@ jobs:
           if (-not $uit.versies.torch -or -not $uit.versies.demucs -or -not $uit.versies.deformer) {
             throw "The bundled app could not import torch, demucs and deformer."
           }
+          # Een cuda-bouw herkent zich aan torch.version.cuda. Op de bouwstraat
+          # staat geen grafische kaart, dus cuda_beschikbaar mag False zijn --
+          # daar gaat het niet om; het gaat erom of deze bouw het zou kunnen.
+          if ("${{ inputs.variant }}" -eq "cuda") {
+            if (-not $uit.versies.cuda) {
+              throw "Dit hoort een CUDA-bouw te zijn, maar torch.version.cuda is leeg."
+            }
+            Write-Host "CUDA-versie in de bundel: $($uit.versies.cuda)"
+          } else {
+            if ($uit.versies.cuda) {
+              throw "Dit hoort de processorbouw te zijn, maar torch meldt CUDA $($uit.versies.cuda)."
+            }
+          }
 
       - name: Prove a real separation in the packaged app
         shell: pwsh
@@ -156,14 +178,17 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          python scripts\maak-zip.py "dist\Stemmenkast" "Stemmenkast-Windows.zip"
+          $soort = "${{ inputs.variant }}"
+          $zip = if ($soort -eq "cuda") { "Stemmenkast-Windows-GPU.zip" } else { "Stemmenkast-Windows.zip" }
+          Write-Host "$(Get-Date -Format o) pakken als $zip"
+          python scripts\maak-zip.py "dist\Stemmenkast" $zip
 
       - name: Upload Windows package
         uses: actions/upload-artifact@v7
         continue-on-error: true
         with:
-          name: Stemmenkast-Windows
-          path: Stemmenkast-Windows.zip
+          name: Stemmenkast-Windows-${{ inputs.variant }}
+          path: Stemmenkast-Windows*.zip
           if-no-files-found: error
           retention-days: 7
 
@@ -176,38 +201,46 @@ jobs:
           # PSNativeCommandUseErrorActionPreference staat hier bewust uit:
           # 'gh release view' hoort exitcode 1 te geven als de release nog niet
           # bestaat, en dat is geen fout maar de normale eerste keer.
+          $soort = "${{ inputs.variant }}"
+          $zip = if ($soort -eq "cuda") { "Stemmenkast-Windows-GPU.zip" } else { "Stemmenkast-Windows.zip" }
           $tag = "windows-build"
           gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --repo $env:GITHUB_REPOSITORY --title "Windows build" --notes "Rolende Windows-build van Stemmenkast: de nieuwste ZIP uit de Windows build-workflow." --latest
+            gh release create $tag --repo $env:GITHUB_REPOSITORY --title "Windows build" --notes "Rolende Windows-build van Stemmenkast: twee versies. Stemmenkast-Windows.zip rekent op de processor; Stemmenkast-Windows-GPU.zip gebruikt een NVIDIA-grafische kaart als die er is. Zie version.json en version-gpu.json." --latest
             if ($LASTEXITCODE -ne 0) { throw "could not create the release" }
           }
-          gh release upload $tag Stemmenkast-Windows.zip --repo $env:GITHUB_REPOSITORY --clobber
+          # Oude naam opruimen als deze variant eerder anders heette
+          gh release upload $tag $zip --repo $env:GITHUB_REPOSITORY --clobber
           if ($LASTEXITCODE -ne 0) { throw "could not upload the ZIP to the release" }
 
       # De app leest zijn eigen versie en de download-URL uit dit manifest; het
-      # staat in dezelfde release, dus dezelfde link blijft altijd werken.
-      - name: Publish version.json
+      # staat in dezelfde release, dus dezelfde link blijft altijd werken. Elke
+      # variant heeft zijn eigen manifest, zodat ze elkaar niet overschrijven.
+      - name: Publish the manifest
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $zip = Get-Item "Stemmenkast-Windows.zip"
+          $soort = "${{ inputs.variant }}"
+          $zipnaam = if ($soort -eq "cuda") { "Stemmenkast-Windows-GPU.zip" } else { "Stemmenkast-Windows.zip" }
+          $manifestnaam = if ($soort -eq "cuda") { "version-gpu.json" } else { "version.json" }
+          $zip = Get-Item $zipnaam
           $hash = (Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLower()
           $versie = (Get-Content "version.txt" -Raw).Trim()
           $manifest = [ordered]@{
             versie   = $versie
-            bestand  = "Stemmenkast-Windows.zip"
-            url      = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/windows-build/Stemmenkast-Windows.zip"
+            soort    = $soort
+            bestand  = $zipnaam
+            url      = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/windows-build/$zipnaam"
             sha256   = $hash
             grootte  = $zip.Length
             gebouwd  = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
             commit   = $env:GITHUB_SHA
           }
-          $manifest | ConvertTo-Json | Set-Content "version.json" -Encoding utf8
-          Write-Host (Get-Content version.json -Raw)
-          gh release upload windows-build version.json --repo $env:GITHUB_REPOSITORY --clobber
-          if ($LASTEXITCODE -ne 0) { throw "could not upload version.json" }
-          Write-Host "Download: https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download/Stemmenkast-Windows.zip"
+          $manifest | ConvertTo-Json | Set-Content $manifestnaam -Encoding utf8
+          Write-Host (Get-Content $manifestnaam -Raw)
+          gh release upload windows-build $manifestnaam --repo $env:GITHUB_REPOSITORY --clobber
+          if ($LASTEXITCODE -ne 0) { throw "could not upload $manifestnaam" }
+          Write-Host "Download: https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download/$zipnaam"

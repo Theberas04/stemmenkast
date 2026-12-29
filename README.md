@@ -65,7 +65,22 @@ Voor een gewone Windows-pc is er een kant-en-klare app: geen Python, geen
 installatie, geen container.
 
 **[Stemmenkast-Windows.zip downloaden](https://github.com/Theberas04/stemmenkast/releases/latest/download/Stemmenkast-Windows.zip)**
-(± 400 MB: PyTorch voor de CPU zit erin)
+(± 209 MB: PyTorch voor de processor zit erin)
+
+Er zijn twee versies:
+
+| Bestand | Waarvoor |
+|---|---|
+| `Stemmenkast-Windows.zip` | rekenen op de processor — kleinste download |
+| [`Stemmenkast-Windows-GPU.zip`](https://github.com/Theberas04/stemmenkast/releases/latest/download/Stemmenkast-Windows-GPU.zip) | met de CUDA-versie van PyTorch: gebruikt een **NVIDIA**-grafische kaart als die er is |
+
+De GPU-versie is een stuk groter (de CUDA-bibliotheken van NVIDIA zitten erin),
+maar doet hetzelfde nummer in een fractie van de tijd. Bij DeFormer is dat het
+verschil tussen uren en minuten: dat model is gemaakt voor een grafische kaart.
+Heeft je pc geen NVIDIA-kaart, of een te oud stuurprogramma, dan rekent de
+GPU-versie gewoon op de processor — je verliest er niets mee behalve schijfruimte.
+De app laat onderaan de pagina zien wat hij gebruikt, en met `STEMKAST_APPARAAT`
+(of `--device`) forceer je `cpu`, `cuda` of `mps`.
 
 Uitpakken en `Stemmenkast.exe` starten. De app zet zijn gegevens in
 `%LOCALAPPDATA%\Stemmenkast` (nummers, database, modellen en `app.log`) en opent
@@ -150,6 +165,7 @@ Alles via omgevingsvariabelen (zie `deploy/proxmox/stemmenkast.env`):
 | `MAX_UPLOAD_MB` | `200` | maximale uploadgrootte |
 | `STEMKAST_BUNDEL_VOORAF` | `1` | bundels alvast maken na het scheiden (0 = pas bij het downloaden) |
 | `STEMKAST_BUNDEL_CACHE_MB` | `2500` | hoeveel ruimte de klaargezette bundels samen mogen innemen |
+| `STEMKAST_APPARAAT` | `auto` | `auto`, `cpu`, `cuda` of `mps` — waarop er gerekend wordt |
 
 ## Elke stemband op een eigen kanaal
 

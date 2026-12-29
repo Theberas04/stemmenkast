@@ -259,7 +259,10 @@ def scheid_deformer(args, status_pad: Path, duur: float) -> int:
         import zuinig
 
         # Stukgewijze aandacht/fusie houdt de geheugenpiek lager; zie worker/zuinig.py.
-        zuinig.activeer(batch=int(os.environ.get("STEMKAST_ZUINIG", "4")))
+        # Alleen op de processor: op een grafische kaart is het alleen maar
+        # langzamer, en daar is het geheugen het probleem niet.
+        if args.device == "cpu":
+            zuinig.activeer(batch=int(os.environ.get("STEMKAST_ZUINIG", "4")))
 
         from deformer import Separator, load_model, read_audio
     except Exception as fout:  # pragma: no cover - installatieprobleem

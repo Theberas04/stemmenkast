@@ -60,6 +60,19 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as fout:  # pragma: no cover
             versies["demucs_model"] = f"FOUT: {fout}"
 
+    # Is dit een bouw die een grafische kaart kán gebruiken? Dat is iets anders
+    # dan of deze machine er een heeft: op een bouwstraat staat geen kaart, maar
+    # aan torch.version.cuda is te zien of de bouw het zou kunnen.
+    try:
+        import torch
+
+        versies["cuda"] = str(getattr(torch.version, "cuda", "") or "")
+        versies["cuda_beschikbaar"] = str(torch.cuda.is_available())
+        if torch.cuda.is_available():
+            versies["kaart"] = torch.cuda.get_device_name(0)
+    except Exception as fout:  # pragma: no cover
+        versies["cuda"] = f"FOUT: {fout}"
+
     from paden import hulpmiddel
 
     versies["ffmpeg"] = hulpmiddel("ffmpeg") or "NIET GEVONDEN"
