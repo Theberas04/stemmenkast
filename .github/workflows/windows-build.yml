@@ -181,16 +181,42 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $soort = "${{ inputs.variant }}"
-          $zip = if ($soort -eq "cuda") { "Stemmenkast-Windows-GPU.zip" } else { "Stemmenkast-Windows.zip" }
-          Write-Host "$(Get-Date -Format o) pakken als $zip"
-          python scripts\maak-zip.py "dist\Stemmenkast" $zip
+          if ($soort -eq "cuda") {
+            # De CUDA-bibliotheken van NVIDIA eruit en apart zetten. Samen met de
+            # app komen we boven de 2 GB die GitHub voor een release-asset
+            # toestaat, en snijden in die bibliotheken is niet veilig: cuDNN,
+            # cuBLAS, cuFFT, cuRAND, cuSPARSE, NCCL en NVSHMEM staan allemaal in
+            # de keten van libtorch_cuda. Dus alles blijft heel, in twee delen.
+            New-Item -ItemType Directory -Force -Path "dist\gpu-bib\_internal" | Out-Null
+            Move-Item "dist\Stemmenkast\_internal\nvidia" "dist\gpu-bib\_internal\nvidia"
+            @(
+              'Stemmenkast voor Windows -- met grafische kaart (NVIDIA)',
+              '',
+              'Dit is deel 1 van 2. Pak ook deel 2 uit:',
+              '    Stemmenkast-GPU-bibliotheken.zip',
+              'in DEZELFDE map als waarin nu Stemmenkast.exe staat.',
+              '',
+              'Zonder deel 2 start de app wel, maar rekent hij op de processor.',
+              'Onderaan de pagina zie je wat hij gebruikt.'
+            ) | Set-Content "dist\Stemmenkast\LEES-MIJ-GPU.txt" -Encoding utf8
+            @(
+              'De CUDA-bibliotheken van NVIDIA voor Stemmenkast -- deel 2 van 2.',
+              '',
+              'Pak deze uit in de map waar Stemmenkast.exe staat (de map _internal',
+              'komt dan op de juiste plek).'
+            ) | Set-Content "dist\gpu-bib\LEES-MIJ.txt" -Encoding utf8
+            python scripts\maak-zip.py "dist\Stemmenkast" "Stemmenkast-Windows-GPU.zip" app
+            python scripts\maak-zip.py "dist\gpu-bib" "Stemmenkast-GPU-bibliotheken.zip" bibliotheken
+          } else {
+            python scripts\maak-zip.py "dist\Stemmenkast" "Stemmenkast-Windows.zip" app
+          }
 
       - name: Upload Windows package
         uses: actions/upload-artifact@v7
         continue-on-error: true
         with:
           name: Stemmenkast-Windows-${{ inputs.variant }}
-          path: Stemmenkast-Windows*.zip
+          path: Stemmenkast-*.zip
           if-no-files-found: error
           retention-days: 7
 
@@ -214,6 +240,10 @@ jobs:
           # Oude naam opruimen als deze variant eerder anders heette
           gh release upload $tag $zip --repo $env:GITHUB_REPOSITORY --clobber
           if ($LASTEXITCODE -ne 0) { throw "could not upload the ZIP to the release" }
+          if ($soort -eq "cuda") {
+            gh release upload $tag "Stemmenkast-GPU-bibliotheken.zip" --repo $env:GITHUB_REPOSITORY --clobber
+            if ($LASTEXITCODE -ne 0) { throw "could not upload the library ZIP to the release" }
+          }
 
       # De app leest zijn eigen versie en de download-URL uit dit manifest; het
       # staat in dezelfde release, dus dezelfde link blijft altijd werken. Elke
@@ -240,6 +270,17 @@ jobs:
             grootte  = $zip.Length
             gebouwd  = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
             commit   = $env:GITHUB_SHA
+          }
+          if ($soort -eq "cuda") {
+            # De GPU-versie komt in twee delen; deel 2 staat er ook in, zodat de
+            # app (of een mens) kan nakijken of hij alles heeft.
+            $bib = Get-Item "Stemmenkast-GPU-bibliotheken.zip"
+            $manifest["deel2"] = [ordered]@{
+              bestand = $bib.Name
+              url     = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/windows-build/$($bib.Name)"
+              sha256  = (Get-FileHash $bib.FullName -Algorithm SHA256).Hash.ToLower()
+              grootte = $bib.Length
+            }
           }
           $manifest | ConvertTo-Json | Set-Content $manifestnaam -Encoding utf8
           Write-Host (Get-Content $manifestnaam -Raw)

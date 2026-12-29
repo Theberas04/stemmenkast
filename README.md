@@ -71,16 +71,22 @@ Er zijn twee versies:
 
 | Bestand | Waarvoor |
 |---|---|
-| `Stemmenkast-Windows.zip` | rekenen op de processor — kleinste download |
-| [`Stemmenkast-Windows-GPU.zip`](https://github.com/Theberas04/stemmenkast/releases/latest/download/Stemmenkast-Windows-GPU.zip) | met de CUDA-versie van PyTorch: gebruikt een **NVIDIA**-grafische kaart als die er is |
+| `Stemmenkast-Windows.zip` | rekenen op de processor — kleinste download (± 209 MB) |
+| `Stemmenkast-Windows-GPU.zip` + `Stemmenkast-GPU-bibliotheken.zip` | met de CUDA-versie van PyTorch: gebruikt een **NVIDIA**-grafische kaart als die er is |
 
-De GPU-versie is een stuk groter (de CUDA-bibliotheken van NVIDIA zitten erin),
-maar doet hetzelfde nummer in een fractie van de tijd. Bij DeFormer is dat het
-verschil tussen uren en minuten: dat model is gemaakt voor een grafische kaart.
-Heeft je pc geen NVIDIA-kaart, of een te oud stuurprogramma, dan rekent de
-GPU-versie gewoon op de processor — je verliest er niets mee behalve schijfruimte.
-De app laat onderaan de pagina zien wat hij gebruikt, en met `STEMKAST_APPARAAT`
-(of `--device`) forceer je `cpu`, `cuda` of `mps`.
+De GPU-versie bestaat uit **twee bestanden**, omdat de CUDA-bibliotheken van
+NVIDIA er samen met de app niet in één download passen (GitHub stopt bij 2 GB).
+Pak ze allebei uit in dezelfde map: eerst de app, dan de bibliotheken — de map
+`_internal` komt dan vanzelf op de juiste plek. In de app staat een
+`LEES-MIJ-GPU.txt` met dezelfde uitleg.
+
+Die twee delen zijn samen groot, maar doen hetzelfde nummer in een fractie van de
+tijd. Bij DeFormer is dat het verschil tussen uren en minuten: dat model is gemaakt
+voor een grafische kaart. Heeft je pc geen NVIDIA-kaart, of een te oud
+stuurprogramma, dan rekent de GPU-versie gewoon op de processor — je verliest er
+niets mee behalve schijfruimte. De app laat onderaan de pagina zien wat hij
+gebruikt, en met `STEMKAST_APPARAAT` (of `--device`) forceer je `cpu`, `cuda` of
+`mps`.
 
 Uitpakken en `Stemmenkast.exe` starten. De app zet zijn gegevens in
 `%LOCALAPPDATA%\Stemmenkast` (nummers, database, modellen en `app.log`) en opent
