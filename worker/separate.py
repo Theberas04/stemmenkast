@@ -22,6 +22,12 @@ import sys
 import time
 from pathlib import Path
 
+# Fragmentatie was een van de oorzaken van 'kan 2,6 GB niet vrijmaken terwijl er
+# 0 vrij is': torch houdt geheugenblokken vast en vindt dan geen aaneengesloten
+# stuk meer, ook al is er samen genoeg. Deze stand laat blokken groeien in plaats
+# van ze te versnipperen. Moet vóór de eerste torch-import staan.
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import engines  # noqa: E402
@@ -177,6 +183,55 @@ def apparaat_naam(apparaat: str) -> str:
     """Hoe je het apparaat in een zin noemt."""
     return {"cuda": "de grafische kaart (cuda)", "mps": "de grafische kaart (mps)",
             "cpu": "de processor"}.get(apparaat, apparaat)
+
+
+def kaart_geheugen() -> tuple[int, int]:
+    """(vrij, totaal) in bytes van de grafische kaart; (0, 0) als er geen is."""
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            vrij, totaal = torch.cuda.mem_get_info()
+            return int(vrij), int(totaal)
+    except Exception:
+        pass
+    return 0, 0
+
+
+def leeg_kaart() -> None:
+    """Geef het kaartgeheugen terug dat torch nog vasthoudt."""
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+            torch.cuda.ipc_collect()
+    except Exception:
+        pass
+
+
+def is_vol_geheugen(tekst: str) -> bool:
+    """Zegt deze melding dat het kaartgeheugen vol zat?
+
+    torch zegt het op verschillende manieren, en juist de waarschuwende variant
+    ('memory allocation failed with OOM on device 0') noemt het woord cuda niet.
+    """
+    laag = (tekst or "").lower()
+    return any(stuk in laag for stuk in (
+        "out of memory",
+        "outofmemory",
+        "out_of_memory",
+        "memory allocation failed",
+        "oom on device",
+    )) or ("cuda" in laag and "memory" in laag and "alloc" in laag)
+
+
+def geheugen_tekst() -> str:
+    """Korte regel over het kaartgeheugen, voor in de voortgang."""
+    vrij, totaal = kaart_geheugen()
+    if not totaal:
+        return ""
+    return f"{vrij / 1e9:.1f} van {totaal / 1e9:.1f} GB vrij"
 
 
 _HUIDIGE_MOTOR = engines.STANDAARD_MOTOR
@@ -367,12 +422,31 @@ def main(argv: list[str] | None = None) -> int:
     # Welk apparaat we gebruiken: de grafische kaart als die er is en torch hem
     # kan gebruiken, anders de processor. Zie kies_apparaat().
     args.device = kies_apparaat(args.device)
+    geheugen = geheugen_tekst()
     schrijf_status(status_pad, fase="laden", procent=1, duur=duur, apparaat=args.device,
-                   melding=f"Starten op {apparaat_naam(args.device)}…")
+                   melding=f"Starten op {apparaat_naam(args.device)}…"
+                           + (f" ({geheugen})" if geheugen else ""))
 
-    if _HUIDIGE_MOTOR == "demucs":
-        return scheid_demucs(args, status_pad, duur)
-    return scheid_deformer(args, status_pad, duur)
+    functie = scheid_demucs if _HUIDIGE_MOTOR == "demucs" else scheid_deformer
+    code = functie(args, status_pad, duur)
+
+    # Zat de kaart vol? Dan is het nummer niet mislukt: hetzelfde werk kan op de
+    # processor, alleen langzamer. Een traag antwoord is beter dan een fout -- en
+    # op een kaart van 8 GB met andere programma's erbij gebeurt dit makkelijk.
+    if code != 0 and args.device == "cuda":
+        melding = ""
+        try:
+            melding = str(json.loads(status_pad.read_text(encoding="utf-8")).get("melding", ""))
+        except (OSError, ValueError):
+            pass
+        if is_vol_geheugen(melding):
+            leeg_kaart()
+            args.device = "cpu"
+            schrijf_status(status_pad, fase="laden", procent=1, duur=duur, apparaat="cpu",
+                           melding="De grafische kaart zat vol; ik doe hetzelfde werk op de "
+                                   "processor. Dat duurt langer, maar het nummer mislukt niet.")
+            return functie(args, status_pad, duur)
+    return code
 
 
 if __name__ == "__main__":

@@ -387,7 +387,8 @@ function apparaatTekst() {
   const magCuda = String(proef.cuda_beschikbaar).toLowerCase() === "true";
 
   if (kanCuda && magCuda) {
-    return " Rekenen gebeurt op de grafische kaart" + (naam ? " (" + naam + ")" : "") +
+    const geheugen = proef.vram_gb ? ", " + proef.vram_gb + " GB" : "";
+    return " Rekenen gebeurt op de grafische kaart" + (naam ? " (" + naam + geheugen + ")" : "") +
       " — CUDA " + proef.cuda + ".";
   }
   if (kanCuda && !magCuda) {
@@ -497,6 +498,7 @@ function tekenMotoren() {
         '<span class="kop-txt">' + esc(m.kop || "") + '</span>' +
       '</div>' +
       '<div class="beschr">' + esc(m.beschrijving || "") + '</div>' +
+      (m.id === "deformer" ? waarschuwGeheugen() : "") +
       '<div class="lic">' + esc(m.licentie || "") + '</div>' +
     '</label>').join("");
   $$("#motoren .motor").forEach(el => el.addEventListener("click", () => kiesMotor(el.dataset.id)));
@@ -508,6 +510,19 @@ function kiesMotor(id) {
   const invoer = $$("#motoren input").find(i => i.value === id);
   if (invoer) invoer.checked = true;
   tekenStemplaats();
+}
+
+// DeFormer is het zware model. Op een kaart met weinig geheugen loopt het vol, en
+// dan gaat hij verder op de processor -- dat kan uren duren. Beter om dat van te
+// voren te weten dan er halverwege achter te komen.
+function waarschuwGeheugen() {
+  const proef = STAAT.proef || {};
+  const gb = Number(proef.vram_gb || 0);
+  if (!gb || gb >= 16) return "";
+  return '<div class="hint" style="color:#9a6b00">Let op: DeFormer vraagt veel ' +
+    'kaartgeheugen. Op je kaart van ' + gb + ' GB kan hij vol raken; dan gaat hij ' +
+    'automatisch verder op de processor, en dat duurt uren. Demucs is dan een stuk ' +
+    'sneller.</div>';
 }
 function tekenStemplaats() {
   const m = motor(STAAT.gekozenMotor);

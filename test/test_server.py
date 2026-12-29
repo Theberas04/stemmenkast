@@ -583,6 +583,80 @@ class ApparaatTests(unittest.TestCase):
         self.assertEqual(server.OPSLAG.haal(job_id)["apparaat"], "cuda")
 
 
+class GeheugenTests(unittest.TestCase):
+    """Een volle grafische kaart mag een nummer niet laten mislukken.
+
+    Tom kreeg op zijn RTX 5070 (8 GB) 'memory allocation failed with OOM on
+    device 0'. Het nummer hoort dan niet te mislukken: hetzelfde werk kan op de
+    processor, alleen langzamer.
+    """
+
+    def test_herkent_vol_geheugen(self) -> None:
+        import separate
+
+        # de regel die Tom kreeg: hier staat het woord cuda niet in
+        self.assertTrue(separate.is_vol_geheugen(
+            "memory allocation failed with OOM on device 0 while trying to "
+            "allocate 2636120064 bytes (free: 0, total: 8546484224)"))
+        self.assertTrue(separate.is_vol_geheugen(
+            "CUDA out of memory. Tried to allocate 2.64 GiB"))
+        self.assertTrue(separate.is_vol_geheugen("torch.cuda.OutOfMemoryError"))
+        self.assertTrue(separate.is_vol_geheugen("CUDA error: out_of_memory"))
+
+    def test_verwart_een_echte_fout_niet_met_vol_geheugen(self) -> None:
+        import separate
+
+        self.assertFalse(separate.is_vol_geheugen("File not found"))
+        self.assertFalse(separate.is_vol_geheugen(""))
+        self.assertFalse(separate.is_vol_geheugen(
+            "CUDA error: an illegal memory access was encountered"))
+
+    def test_zonder_kaart_verzint_hij_niets(self) -> None:
+        import separate
+
+        # Op deze machine (geen kaart) hoort er geen geheugen verzonnen te worden.
+        self.assertEqual(separate.kaart_geheugen(), (0, 0))
+        self.assertEqual(separate.geheugen_tekst(), "")
+
+    def test_pagina_waarschuwt_voor_deformer(self) -> None:
+        pagina = (server.PUBLIC / "index.html").read_text(encoding="utf-8")
+        self.assertIn("waarschuwGeheugen", pagina)
+        self.assertIn("vram_gb", pagina)
+
+    def test_valt_bij_volle_kaart_terug_op_de_processor(self) -> None:
+        """De kern van de reparatie: een volle kaart laat het nummer niet mislukken."""
+        import separate
+
+        with tempfile.TemporaryDirectory() as tmp:
+            uit = Path(tmp) / "uit"
+            uit.mkdir()
+            invoer = Path(tmp) / "nummer.wav"
+            invoer.write_bytes(b"RIFF")
+            pogingen: list[str] = []
+
+            def nep_scheiding(args, status_pad, duur):
+                pogingen.append(args.device)
+                if args.device == "cuda":
+                    # precies de regel die Tom kreeg
+                    separate.schrijf_status(
+                        status_pad, fase="fout", procent=0,
+                        melding="memory allocation failed with OOM on device 0 while "
+                                "trying to allocate 2636120064 bytes (free: 0, "
+                                "total: 8546484224)")
+                    return 3
+                separate.schrijf_status(status_pad, fase="klaar", procent=100, melding="Klaar")
+                return 0
+
+            with mock.patch.object(separate, "scheid_demucs", nep_scheiding), \
+                    mock.patch.object(separate, "kies_apparaat", return_value="cuda"), \
+                    mock.patch.object(separate, "lees_duur_seconden", return_value=10.0):
+                code = separate.main(["--input", str(invoer), "--outdir", str(uit),
+                                      "--engine", "demucs"])
+
+            self.assertEqual(code, 0, "een volle kaart hoort geen mislukt nummer te geven")
+            self.assertEqual(pogingen, ["cuda", "cpu"], "hij hoort het op de processor over te doen")
+
+
 class CudaSplitsTests(unittest.TestCase):
     """De CUDA-bibliotheken apart zetten mag niet van een vaste map uitgaan.
 

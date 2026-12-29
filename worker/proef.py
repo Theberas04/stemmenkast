@@ -73,6 +73,14 @@ def main(argv: list[str] | None = None) -> int:
         versies["arch"] = ",".join(torch.cuda.get_arch_list())
         if torch.cuda.is_available():
             versies["kaart"] = torch.cuda.get_device_name(0)
+            # Hoeveel geheugen de kaart heeft is het verschil tussen 'het lukt'
+            # en 'het loopt vol': DeFormer vraagt veel, en op een kaart van 8 GB
+            # met andere programma's erbij zit het er zomaar tegenaan.
+            try:
+                _, totaal = torch.cuda.mem_get_info()
+                versies["vram_gb"] = round(totaal / 1e9, 1)
+            except Exception:
+                pass
     except Exception as fout:  # pragma: no cover
         versies["cuda"] = f"FOUT: {fout}"
 

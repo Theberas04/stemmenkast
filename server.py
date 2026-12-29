@@ -56,7 +56,7 @@ PUBLIC = BASIS / "public"
 sys.path.insert(0, str(BASIS / "worker"))
 import engines  # noqa: E402
 
-VERSIE = "1.7.0"
+VERSIE = "1.7.1"
 
 SLOTS: list[dict[str, str]] = engines.stembanden(engines.STANDAARD_MOTOR)
 SLOT_NAMEN = {s["slot"] for s in SLOTS}
