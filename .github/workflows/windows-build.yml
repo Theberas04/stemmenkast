@@ -262,10 +262,22 @@ jobs:
             gh release upload $tag "Stemmenkast-GPU-bibliotheken.zip" --repo $env:GITHUB_REPOSITORY --clobber
             if ($LASTEXITCODE -ne 0) { throw "could not upload the library ZIP to the release" }
           } elseif ($soort -eq "cuda") {
-            # Deze bouw is één bestand; een oude deel 2 zou alleen maar verwarren.
-            gh release delete-asset $tag "Stemmenkast-GPU-bibliotheken.zip" --repo $env:GITHUB_REPOSITORY --yes 2>$null
-            Write-Host "geen deel 2 in deze bouw (één bestand)"
+            # Deze bouw is één bestand. Een oude deel 2 zou alleen maar
+            # verwarren, dus die halen we weg -- maar alléén als hij er is: een
+            # 'niet gevonden' is geen fout, en mag de stap niet laten omvallen.
+            $namen = gh release view $tag --repo $env:GITHUB_REPOSITORY --json assets -q '.assets[].name'
+            if ($namen -contains "Stemmenkast-GPU-bibliotheken.zip") {
+              gh release delete-asset $tag "Stemmenkast-GPU-bibliotheken.zip" --repo $env:GITHUB_REPOSITORY --yes
+              if ($LASTEXITCODE -ne 0) { throw "kon de oude deel 2 niet opruimen" }
+              Write-Host "oude deel 2 opgeruimd"
+            } else {
+              Write-Host "geen deel 2 in deze bouw (één bestand)"
+            }
           }
+          # Zonder dit is de uitgangscode die van het laatste externe commando;
+          # een opruimcommando dat niets te doen had zou de stap dan alsnog laten
+          # mislukken terwijl er niets aan de hand is.
+          exit 0
 
       # De app leest zijn eigen versie en de download-URL uit dit manifest; het
       # staat in dezelfde release, dus dezelfde link blijft altijd werken. Elke
@@ -309,3 +321,4 @@ jobs:
           gh release upload windows-build $manifestnaam --repo $env:GITHUB_REPOSITORY --clobber
           if ($LASTEXITCODE -ne 0) { throw "could not upload $manifestnaam" }
           Write-Host "Download: https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download/$zipnaam"
+          exit 0
