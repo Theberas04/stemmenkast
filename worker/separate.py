@@ -226,6 +226,33 @@ def is_vol_geheugen(tekst: str) -> bool:
     )) or ("cuda" in laag and "memory" in laag and "alloc" in laag)
 
 
+def kies_segment(apparaat: str, totaal_bytes: int | None = None) -> float | None:
+    """Kleiner stuk per keer als de grafische kaart weinig geheugen heeft.
+
+    Demucs verwerkt een nummer in stukken; hoe groter zo'n stuk, hoe meer
+    geheugen er in één keer nodig is. Op een kaart van 8 GB is dat het verschil
+    tussen wel en niet passen -- Tom kreeg 'memory allocation failed with OOM'
+    op een RTX 5070 met 8 GB. Het resultaat verandert er nauwelijks van: Demucs
+    plakt de stukken met overlap aan elkaar.
+
+    Geeft None terug als de standaard goed is (of als er geen kaart is).
+    """
+    if apparaat != "cuda":
+        return None
+    if totaal_bytes is None:
+        _, totaal_bytes = kaart_geheugen()
+    if not totaal_bytes:
+        return None
+    gb = totaal_bytes / 1e9
+    if gb >= 16:
+        return None          # ruim genoeg: laat Demucs zijn eigen maat kiezen
+    if gb >= 12:
+        return 6.0
+    if gb >= 8:
+        return 4.0
+    return 3.0
+
+
 def geheugen_tekst() -> str:
     """Korte regel over het kaartgeheugen, voor in de voortgang."""
     vrij, totaal = kaart_geheugen()
@@ -248,8 +275,10 @@ def scheid_demucs(args, status_pad: Path, duur: float) -> int:
     from demucs.pretrained import get_model
 
     modelnaam = engines.motor("demucs")["model"]
+    segment = kies_segment(args.device)
     schrijf_status(status_pad, fase="laden", procent=2, duur=duur, apparaat=args.device,
-                   melding=f"Model {modelnaam} laden op {apparaat_naam(args.device)}…")
+                   melding=f"Model {modelnaam} laden op {apparaat_naam(args.device)}…"
+                           + (f" (stukken van {segment:g} sec)" if segment else ""))
     model = get_model(modelnaam)
     model.eval()
     sr_model = int(model.samplerate)
@@ -269,7 +298,10 @@ def scheid_demucs(args, status_pad: Path, duur: float) -> int:
     golf = (golf - referentie.mean()) / (referentie.std() + 1e-8)
 
     totaal = int(golf.shape[-1])
-    seg_seconden = segment_seconden(model)
+    # De voortgang rekent met de stuklengte die we écht gebruiken: hebben we die
+    # verkleind voor het kaartgeheugen, dan is 7,8 s niet meer de maat en zou de
+    # schatting te vroeg op 92% staan.
+    seg_seconden = float(segment) if segment else segment_seconden(model)
     laatste = {"procent": 4}
 
     def voortgang(d: dict) -> None:
@@ -293,6 +325,9 @@ def scheid_demucs(args, status_pad: Path, duur: float) -> int:
             model, golf[None], device=args.device, shifts=0, split=True,
             overlap=args.overlap, progress=False, callback=voortgang,
             callback_arg={"totaal": totaal},
+            # Kleiner stuk per keer als de kaart weinig geheugen heeft; zie
+            # kies_segment(). Demucs plakt de stukken met overlap weer aan elkaar.
+            segment=segment if args.device == "cuda" else None,
         )[0]
     schatting = schatting * referentie.std() + referentie.mean()
 

@@ -618,6 +618,21 @@ class GeheugenTests(unittest.TestCase):
         self.assertEqual(separate.kaart_geheugen(), (0, 0))
         self.assertEqual(separate.geheugen_tekst(), "")
 
+    def test_kleiner_stuk_op_een_kleine_kaart(self) -> None:
+        """Demucs' segment is de knop waarmee het geheugen per keer daalt."""
+        import separate
+
+        # processor: laat de standaard staan
+        self.assertIsNone(separate.kies_segment("cpu"))
+        # ruime kaart: ook niets aan de hand
+        self.assertIsNone(separate.kies_segment("cuda", int(24e9)))
+        # Toms RTX 5070 met 8 GB -> kleinere stukken
+        self.assertEqual(separate.kies_segment("cuda", 8546484224), 4.0)
+        self.assertEqual(separate.kies_segment("cuda", int(12e9)), 6.0)
+        self.assertEqual(separate.kies_segment("cuda", int(6e9)), 3.0)
+        # geen kaart: niets forceren
+        self.assertIsNone(separate.kies_segment("cuda", 0))
+
     def test_pagina_waarschuwt_voor_deformer(self) -> None:
         pagina = (server.PUBLIC / "index.html").read_text(encoding="utf-8")
         self.assertIn("waarschuwGeheugen", pagina)
