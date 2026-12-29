@@ -56,7 +56,7 @@ PUBLIC = BASIS / "public"
 sys.path.insert(0, str(BASIS / "worker"))
 import engines  # noqa: E402
 
-VERSIE = "1.5.1"
+VERSIE = "1.6.0"
 
 SLOTS: list[dict[str, str]] = engines.stembanden(engines.STANDAARD_MOTOR)
 SLOT_NAMEN = {s["slot"] for s in SLOTS}
@@ -217,6 +217,96 @@ OPSLAG: Opslag
 BUNDEL_SLOT = threading.Lock()
 BUNDEL_BEZIG: set[int] = set()
 
+# De bundels worden meteen na het scheiden alvast gemaakt, zodat de download
+# meteen begint in plaats van pas na het bouwen. Dat kost schijfruimte per
+# nummer, dus we gooien de oudste bundels weg als het te veel wordt; die worden
+# bij een volgend verzoek gewoon opnieuw gemaakt.
+BUNDEL_VOORAF = os.environ.get("STEMKAST_BUNDEL_VOORAF", "1").strip().lower() not in (
+    "0", "nee", "false", "uit")
+BUNDEL_CACHE_MB = int(os.environ.get("STEMKAST_BUNDEL_CACHE_MB", "2500"))
+
+
+def bundel_pad(job_id: int, modus: str) -> Path:
+    """Waar de bundel van deze opdracht hoort te staan."""
+    map_ = NUMMERS / str(job_id)
+    if modus == "meerkanaals":
+        return map_ / "stembanden-meerkanaals.wav"
+    if modus == "tracks":
+        return map_ / "stembanden-tracks.mka"
+    return Path(str(map_ / "stembanden-meerkanaals.wav") + ".kanalen.txt")
+
+
+def bouw_bundel(job_id: int, modus: str) -> tuple[bool, str]:
+    """Maak één bundel met worker/bundel.py. Geeft (gelukt, melding)."""
+    echte_modus = "meerkanaals" if modus in ("meerkanaals", "kanalen") else "tracks"
+    doel = bundel_pad(job_id, echte_modus)
+    if doel.exists():
+        return True, ""
+    with BUNDEL_SLOT:
+        if job_id in BUNDEL_BEZIG:
+            return False, "Deze bundel wordt al gemaakt; probeer het zo nog eens."
+        BUNDEL_BEZIG.add(job_id)
+    try:
+        commando = paden.werker_commando("bundel.py", [
+            "--jobmap", str(NUMMERS / str(job_id)), "--modus", echte_modus,
+            "--uit", str(doel)])
+        uitgang = subprocess.run(commando, cwd=str(HIER), capture_output=True,
+                                 text=True, timeout=1800)
+        if uitgang.returncode != 0 or not doel.exists():
+            staart = (uitgang.stderr or uitgang.stdout or "").strip().splitlines()
+            return False, staart[-1] if staart else "onbekende fout"
+        return True, ""
+    except subprocess.TimeoutExpired:
+        return False, "Het maken van de bundel duurde te lang."
+    except OSError as fout:
+        return False, str(fout)
+    finally:
+        with BUNDEL_SLOT:
+            BUNDEL_BEZIG.discard(job_id)
+
+
+def ruim_bundels_op() -> int:
+    """Gooi de oudste bundels weg als het samen te veel schijf wordt. Geeft MB terug."""
+    if BUNDEL_CACHE_MB <= 0:
+        return 0
+    try:
+        bundels = sorted((p for p in NUMMERS.glob("*/stembanden-*") if p.is_file()),
+                         key=lambda p: p.stat().st_mtime, reverse=True)
+    except OSError:
+        return 0
+    grens = BUNDEL_CACHE_MB * 1024 * 1024
+    totaal = 0
+    weg = 0
+    for pad in bundels:
+        try:
+            grootte = pad.stat().st_size
+        except OSError:
+            continue
+        totaal += grootte
+        if totaal <= grens:
+            continue
+        try:
+            pad.unlink()
+            weg += grootte
+            if pad.suffix == ".wav":
+                Path(str(pad) + ".kanalen.txt").unlink(missing_ok=True)
+        except OSError:
+            continue
+    return weg // (1024 * 1024)
+
+
+def bouw_bundels_vooraf(job_id: int) -> None:
+    """Bouw de bundels meteen na het scheiden, zodat de download meteen klaar is."""
+    for modus in ("meerkanaals", "tracks"):
+        gelukt, melding = bouw_bundel(job_id, modus)
+        if not gelukt:
+            if melding:
+                sys.stderr.write(f"[stemmenkast] bundel {modus} van {job_id}: {melding}\n")
+            return  # de andere ook niet; bij een volgend verzoek gebeurt het alsnog
+    weg = ruim_bundels_op()
+    if weg:
+        sys.stderr.write(f"[stemmenkast] {weg} MB oude bundels opgeruimd\n")
+
 
 def nu() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -262,7 +352,7 @@ def lees_mij_tekst(job: dict) -> str:
         "kanaal of track) via de knop in het mengpaneel. De zang zit altijd",
         "op kanaal 1:",
         "",
-        "  * meerkanaals WAV -- 24-bits PCM, een kanaal per stemband,",
+        "  * meerkanaals WAV -- 16-bits PCM, een kanaal per stemband,",
         "    in deze volgorde:",
         "",
     ]
@@ -431,8 +521,18 @@ class Werknemer(threading.Thread):
                                 fout=laatste or f"werker stopte met code {proc.returncode}")
                 return
             self._lees_status(job_id, status_pad, definitief=True)
+            self._bouw_bundels_vast(job_id)
         finally:
             self._bezig = None
+
+    def _bouw_bundels_vast(self, job_id: int) -> None:
+        """Zet de bundels alvast klaar, zodat de download meteen begint."""
+        if not BUNDEL_VOORAF:
+            return
+        if (OPSLAG.haal(job_id) or {}).get("status") != "klaar":
+            return
+        threading.Thread(target=bouw_bundels_vooraf, args=(job_id,),
+                         name=f"bundel-{job_id}", daemon=True).start()
 
     def _lees_status(self, job_id: int, pad: Path, definitief: bool = False) -> None:
         try:
@@ -577,6 +677,10 @@ class Afhandelaar(BaseHTTPRequestHandler):
         if m:
             self._bundel(int(m.group(1)), m.group(2))
             return
+        m = re.fullmatch(r"/api/jobs/(\d+)/bundel/(meerkanaals|tracks|kanalen)/klaar", pad)
+        if m:
+            self._bundel_klaar(int(m.group(1)), m.group(2))
+            return
         m = re.fullmatch(r"/api/jobs/(\d+)/audio/([A-Za-z_]+)", pad)
         if m:
             self._audio(int(m.group(1)), m.group(2), preview=False)
@@ -616,6 +720,11 @@ class Afhandelaar(BaseHTTPRequestHandler):
             if not self._eist_inlog():
                 return
             self._upload()
+            return
+        m = re.fullmatch(r"/api/jobs/(\d+)/bundel/(meerkanaals|tracks|kanalen)/maak", pad)
+        if m:
+            # de pagina vraagt hier alleen om te beginnen; het bestand komt later
+            self._bundel_maak(int(m.group(1)), m.group(2))
             return
         self._fout(404, "Onbekende route.")
 
@@ -747,33 +856,53 @@ class Afhandelaar(BaseHTTPRequestHandler):
             doel, ctype, naam = kanalen, "text/plain; charset=utf-8", "kanaalvolgorde.txt"
 
         if not doel.exists():
-            echte_modus = "meerkanaals" if modus in ("meerkanaals", "kanalen") else "tracks"
-            with BUNDEL_SLOT:
-                if job_id in BUNDEL_BEZIG:
-                    self._fout(409, "Deze bundel wordt al gemaakt; probeer het zo nog eens.")
-                    return
-                BUNDEL_BEZIG.add(job_id)
-            try:
-                commando = paden.werker_commando("bundel.py", [
-                    "--jobmap", str(map_), "--modus", echte_modus,
-                    "--uit", str(wav if echte_modus == "meerkanaals" else doel)])
-                uitgang = subprocess.run(commando, cwd=str(HIER), capture_output=True,
-                                         text=True, timeout=1800)
-                if uitgang.returncode != 0 or not doel.exists():
-                    staart = (uitgang.stderr or uitgang.stdout or "").strip().splitlines()
-                    self._fout(500, "Kon de bundel niet maken: " + (staart[-1] if staart else "onbekende fout"))
-                    return
-            except subprocess.TimeoutExpired:
-                self._fout(504, "Het maken van de bundel duurde te lang.")
+            gelukt, melding = bouw_bundel(job_id, modus)
+            if not gelukt:
+                if "al gemaakt" in melding:
+                    self._fout(409, melding)
+                else:
+                    self._fout(500, "Kon de bundel niet maken: " + (melding or "onbekende fout"))
                 return
-            finally:
-                with BUNDEL_SLOT:
-                    BUNDEL_BEZIG.discard(job_id)
 
         if not doel.exists():
             self._fout(404, "Nog niet beschikbaar.")
             return
         self._bestand(doel, ctype, download=naam)
+
+    def _bundel_klaar(self, job_id: int, modus: str) -> None:
+        """Is de bundel er al? De pagina vraagt dit voordat hij gaat downloaden."""
+        job = OPSLAG.haal(job_id)
+        if not job:
+            self._fout(404, "Nummer niet gevonden.")
+            return
+        doel = bundel_pad(job_id, modus)
+        klaar = doel.exists()
+        with BUNDEL_SLOT:
+            bezig = job_id in BUNDEL_BEZIG
+        self._json({
+            "klaar": klaar,
+            "bezig": bezig,
+            "grootte": doel.stat().st_size if klaar else 0,
+            "modus": modus,
+        })
+
+    def _bundel_maak(self, job_id: int, modus: str) -> None:
+        """Zet het bouwen van een bundel in gang zonder op het bestand te wachten."""
+        job = OPSLAG.haal(job_id)
+        if not job:
+            self._fout(404, "Nummer niet gevonden.")
+            return
+        if job["status"] != "klaar" or not job["stems"]:
+            self._fout(409, "De stembanden zijn nog niet klaar.")
+            return
+        doel = bundel_pad(job_id, modus)
+        if not doel.exists():
+            with BUNDEL_SLOT:
+                loopt_al = job_id in BUNDEL_BEZIG
+            if not loopt_al:
+                threading.Thread(target=bouw_bundel, args=(job_id, modus),
+                                 name=f"bundel-{job_id}-{modus}", daemon=True).start()
+        self._json({"klaar": doel.exists()})
 
     def _audio(self, job_id: int, wat: str, preview: bool = False) -> None:
         job = OPSLAG.haal(job_id)

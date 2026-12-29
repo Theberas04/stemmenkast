@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 import uuid
 from http.server import ThreadingHTTPServer
@@ -308,6 +309,84 @@ class BundelTests(unittest.TestCase):
         self.assertEqual(data[:4], b"RIFF")
         # een kanaal per stemband
         self.assertEqual(int.from_bytes(data[22:24], "little"), 3)
+        # 16-bits, net als de stembanden zelf: 24-bits zou er alleen nullen bij
+        # zetten en het bestand een derde groter maken
+        self.assertEqual(int.from_bytes(data[34:36], "little"), 16)
+
+    def test_bundel_klaar_en_maak(self) -> None:
+        """De pagina vraagt eerst of het er al is, en zet anders het bouwen in gang."""
+        job_id = server.OPSLAG.voeg_toe("Vers", "Tester", "", "")
+        map_ = server.NUMMERS / str(job_id)
+        (map_ / "stems").mkdir(parents=True, exist_ok=True)
+        stems = []
+        for slot, naam in (("vocals", "Zang"), ("drums", "Drums")):
+            (map_ / "stems" / f"{slot}.wav").write_bytes(klein_wav())
+            stems.append({"slot": slot, "naam": naam, "bestand": f"{slot}.wav",
+                          "grootte": len(klein_wav())})
+        (map_ / "status.json").write_text(
+            json.dumps({"fase": "klaar", "procent": 100, "duur": 0.1, "stems": stems}),
+            encoding="utf-8")
+        server.OPSLAG.werk_bij(job_id, status="klaar", procent=100, stems=json.dumps(stems))
+
+        doel = server.bundel_pad(job_id, "tracks")
+        doel.unlink(missing_ok=True)
+        _, _, voor = json_verzoek("GET", f"/api/jobs/{job_id}/bundel/tracks/klaar")
+        self.assertFalse(voor["klaar"])
+
+        status, _, _ = json_verzoek("POST", f"/api/jobs/{job_id}/bundel/tracks/maak",
+                                    headers={"X-Stemmenkast": "1"})
+        self.assertEqual(status, 200)
+        # het bouwen loopt in een draad; even wachten tot het bestand er staat
+        for _ in range(120):
+            if doel.exists():
+                break
+            time.sleep(0.25)
+        self.assertTrue(doel.exists(), "de bundel werd niet gemaakt")
+        _, _, na = json_verzoek("GET", f"/api/jobs/{job_id}/bundel/tracks/klaar")
+        self.assertTrue(na["klaar"])
+        self.assertGreater(na["grootte"], 1000)
+
+    def test_bundels_vooraf_bouwen(self) -> None:
+        """Na het scheiden worden de bundels meteen klaargezet."""
+        job_id = server.OPSLAG.voeg_toe("Vooraf", "Tester", "", "")
+        map_ = server.NUMMERS / str(job_id)
+        (map_ / "stems").mkdir(parents=True, exist_ok=True)
+        stems = []
+        for slot, naam in (("vocals", "Zang"), ("drums", "Drums")):
+            (map_ / "stems" / f"{slot}.wav").write_bytes(klein_wav())
+            stems.append({"slot": slot, "naam": naam, "bestand": f"{slot}.wav",
+                          "grootte": len(klein_wav())})
+        (map_ / "status.json").write_text(
+            json.dumps({"fase": "klaar", "procent": 100, "duur": 0.1, "stems": stems}),
+            encoding="utf-8")
+        server.OPSLAG.werk_bij(job_id, status="klaar", procent=100, stems=json.dumps(stems))
+
+        server.bouw_bundels_vooraf(job_id)
+        self.assertTrue(server.bundel_pad(job_id, "meerkanaals").exists())
+        self.assertTrue(server.bundel_pad(job_id, "tracks").exists())
+        self.assertTrue(server.bundel_pad(job_id, "kanalen").exists())
+
+    def test_oude_bundels_worden_opgeruimd(self) -> None:
+        """De vooraf gebouwde bundels mogen de schijf niet laten vollopen."""
+        bewaar = server.BUNDEL_CACHE_MB
+        server.BUNDEL_CACHE_MB = 1  # 1 MB: alles daarboven gaat weg
+        try:
+            map_ = server.NUMMERS / "999"
+            map_.mkdir(parents=True, exist_ok=True)
+            dik = map_ / "stembanden-meerkanaals.wav"
+            dik.write_bytes(b"0" * (2 * 1024 * 1024))
+            Path(str(dik) + ".kanalen.txt").write_text("1. Zang (vocals)\n", encoding="utf-8")
+            dun = map_ / "stembanden-tracks.mka"
+            dun.write_bytes(b"0" * 1024)
+            weg = server.ruim_bundels_op()
+            self.assertGreater(weg, 0)
+            # de dikste is weg, de dunne blijft
+            self.assertFalse(dik.exists())
+            self.assertFalse(Path(str(dik) + ".kanalen.txt").exists())
+            self.assertTrue(dun.exists())
+        finally:
+            server.BUNDEL_CACHE_MB = bewaar
+            shutil.rmtree(server.NUMMERS / "999", ignore_errors=True)
 
     def test_kanaalvolgorde(self) -> None:
         status, _, data = verzoek("GET", f"/api/jobs/{self.job_id}/bundel/kanalen")

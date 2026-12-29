@@ -75,6 +75,7 @@
     min-height:var(--hoogte);padding:0 18px;border-radius:var(--radius-klein);cursor:pointer;
     border:1px solid var(--lijn-2);background:#fff;color:var(--tekst);font-weight:600}
   .knop svg{width:17px;height:17px}
+  .knop.bezig{opacity:.75;cursor:progress}
   .knop:hover{border-color:var(--accent);color:var(--accent-d)}
   .knop.primair{background:linear-gradient(180deg,var(--accent),var(--accent-d));border-color:transparent;color:#fff}
   .knop.primair:hover{filter:brightness(1.06);color:#fff}
@@ -358,6 +359,49 @@ function motorNaam(id) {
   return m ? m.naam : (id || "—");
 }
 
+// ---------- bundels downloaden ----------
+// De bundels worden meteen na het scheiden alvast gemaakt. Is hij er, dan
+// begint de download direct. Is hij er niet (bijvoorbeeld na het opruimen van
+// oude bundels), dan zeggen we dat en wachten we tot hij klaar is -- in plaats
+// van een knop die een halve minuut stil lijkt te doen.
+async function bundelKlik(event, knop, jobId, modus) {
+  const klaarUrl = "/api/jobs/" + jobId + "/bundel/" + modus + "/klaar";
+  const origineel = knop.textContent;
+  try {
+    let staat = await (await fetch(klaarUrl)).json();
+    if (!staat.klaar) {
+      event.preventDefault();
+      knop.textContent = "Bundel maken…";
+      knop.classList.add("bezig");
+      await fetch("/api/jobs/" + jobId + "/bundel/" + modus + "/maak",
+                  { method: "POST", headers: { "X-Stemmenkast": "1" } });
+      for (let i = 0; i < 180 && !staat.klaar; i++) {
+        await new Promise(r => setTimeout(r, 1000));
+        staat = await (await fetch(klaarUrl)).json();
+      }
+      knop.textContent = origineel;
+      knop.classList.remove("bezig");
+      if (!staat.klaar) {
+        meld("De bundel maken duurt langer dan verwacht; probeer het zo opnieuw.", true);
+        return false;
+      }
+      meld("Bundel klaar.");
+      // De download starten we zelf: de klik is al opgevangen.
+      const a = document.createElement("a");
+      a.href = "/api/jobs/" + jobId + "/bundel/" + modus;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      return false;
+    }
+  } catch (fout) {
+    // Lukt het niet om het na te vragen, dan gewoon de gewone download volgen.
+    knop.textContent = origineel;
+    knop.classList.remove("bezig");
+  }
+  return true;
+}
+
 // ---------- tabbladen ----------
 function toonTab(naam) {
   $$(".tab").forEach(t => t.classList.toggle("actief", t.dataset.tab === naam));
@@ -574,8 +618,8 @@ async function tekenMixer() {
     '<span class="tijd" id="tijd"><b>0:00</b> / ' + mmss(j.duur) + '</span>' +
     '<input type="range" class="schuif" id="zoek" min="0" max="1000" value="0">' +
     '<div class="tp-rechts">' +
-      '<a class="knop mini" href="/api/jobs/' + j.id + '/bundel/meerkanaals">Meerkanaals WAV</a>' +
-      '<a class="knop mini" href="/api/jobs/' + j.id + '/bundel/tracks">Losse tracks</a>' +
+      '<a class="knop mini" href="/api/jobs/' + j.id + '/bundel/meerkanaals" onclick="return bundelKlik(event, this, ' + j.id + ', \'meerkanaals\')">Meerkanaals WAV</a>' +
+      '<a class="knop mini" href="/api/jobs/' + j.id + '/bundel/tracks" onclick="return bundelKlik(event, this, ' + j.id + ', \'tracks\')">Losse tracks</a>' +
       '<a class="knop mini" href="/api/jobs/' + j.id + '/zip" download>Zip met stembanden</a>' +
     '</div></div>' +
   '<div class="kaart" style="margin-top:16px">' +

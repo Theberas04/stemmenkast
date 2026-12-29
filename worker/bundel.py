@@ -3,13 +3,14 @@
 
 Twee vormen, beide met elke stemband op een eigen kanaal/track:
 
-* ``meerkanaals`` -- één WAV met evenveel kanalen als stembanden (24-bits PCM).
-  Dit is wat een DAW als Audacity, Reaper of Logic binnenhaalt en direct als
-  aparte sporen neerzet. De kanaalvolgorde is de volgorde van de stembanden in
-  ``status.json`` (dus de volgorde op het scherm).
+* ``meerkanaals`` -- één WAV met evenveel kanalen als stembanden (16-bits PCM,
+  net als de stembanden zelf). Dit is wat een DAW als Audacity, Reaper of Logic
+  binnenhaalt en direct als aparte sporen neerzet. De kanaalvolgorde is de
+  vaste volgorde uit ``engines.VOLGORDE``.
 * ``tracks`` -- een Matroska-bestand (``.mka``) met één benoemde audiotrack per
   stemband. Dat speelt in VLC, mpv en de meeste spelers, en daar kies je per
-  track welke je hoort. Verliesvrij (FLAC in de container).
+  track welke je hoort. De FLAC-stromen worden gekopieerd, niet opnieuw
+  gecodeerd: zelfde bytes, en het scheelt het meeste werk.
 
 Gebruik:
     python worker/bundel.py --jobmap <map> --modus meerkanaals --uit <bestand>
@@ -21,12 +22,17 @@ import argparse
 import json
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import engines  # noqa: E402
 import paden  # noqa: E402
+
+# Hoeveel stembanden we tegelijk decoderen. soundfile geeft de GIL vrij tijdens
+# het lezen, dus dit is echt sneller en niet alleen maar meer geheugen.
+PARALLEL = 6
 
 
 def lees_stembanden(jobmap: Path) -> list[dict]:
@@ -50,16 +56,25 @@ def meerkanaals(jobmap: Path, uit: Path) -> list[str]:
     import soundfile as sf
 
     stembanden = lees_stembanden(jobmap)
-    kanalen = []
-    samplerate = 0
-    for stem in stembanden:
+
+    def lees(stem):
         data, sr = sf.read(str(stem["pad"]), dtype="float32", always_2d=True)
-        samplerate = sr
+        return data, sr
+
+    with ThreadPoolExecutor(max_workers=min(PARALLEL, len(stembanden))) as pool:
+        gelezen = list(pool.map(lees, stembanden))
+
+    samplerate = gelezen[0][1]
+    lengte = min(len(data) for data, _ in gelezen)
+    # Vooraf aanmaken en per kanaal vullen: dat scheelt een kopie van het hele
+    # bestand (bij een nummer van vier minuten is dat al snel 250 MB).
+    matrix = np.empty((lengte, len(gelezen)), dtype="float32")
+    for kanaal, (data, _) in enumerate(gelezen):
         # Elke stemband krijgt één kanaal; stereobanden worden naar mono gemixt.
-        kanalen.append(data.mean(axis=1, keepdims=True))
-    lengte = min(len(k) for k in kanalen)
-    matrix = np.concatenate([k[:lengte] for k in kanalen], axis=1)  # [tijd, kanalen]
-    sf.write(str(uit), matrix, samplerate, subtype="PCM_24", format="WAV")
+        matrix[:, kanaal] = data[:lengte].mean(axis=1)
+    # 16-bits, net als de stembanden: 24-bits zou er alleen nullen bij zetten en
+    # het bestand een derde groter maken.
+    sf.write(str(uit), matrix, samplerate, subtype="PCM_16", format="WAV")
     return [f"{i + 1}. {s['naam']} ({s['slot']})" for i, s in enumerate(stembanden)]
 
 
@@ -77,12 +92,20 @@ def tracks(jobmap: Path, uit: Path) -> int:
         commando += ["-map", f"{i}:a"]
     for i, stem in enumerate(stembanden):
         commando += [f"-metadata:s:a:{i}", f"title={stem['naam']}"]
-        commando += [f"-metadata:s:a:{i}", f"language=dut"]
-    commando += ["-c:a", "flac", "-f", "matroska", str(uit)]
+        commando += [f"-metadata:s:a:{i}", "language=dut"]
+    # Kopiëren in plaats van opnieuw coderen: de stembanden zijn al FLAC en
+    # Matroska kan FLAC dragen, dus dit is verliesvrij en een stuk sneller.
+    commando += ["-c:a", "copy", "-f", "matroska", str(uit)]
     uitgang = subprocess.run(commando, capture_output=True, text=True)
     if uitgang.returncode != 0:
+        # Terugvallen op opnieuw coderen: sommige ffmpeg-builds weigeren de
+        # combinatie van gekopieerde FLAC en losse tracktitels.
         sys.stderr.write(uitgang.stderr)
-        return uitgang.returncode
+        commando[commando.index("-c:a") + 1] = "flac"
+        uitgang = subprocess.run(commando, capture_output=True, text=True)
+        if uitgang.returncode != 0:
+            sys.stderr.write(uitgang.stderr)
+            return uitgang.returncode
     return 0
 
 

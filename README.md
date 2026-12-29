@@ -148,6 +148,8 @@ Alles via omgevingsvariabelen (zie `deploy/proxmox/stemmenkast.env`):
 | `STEMKAST_PY` | `./.venv/bin/python` | python van de omgeving met torch |
 | `STEMKAST_WACHTWOORD` | *(leeg)* | als gezet: toevoegen en verwijderen achter een beheerder |
 | `MAX_UPLOAD_MB` | `200` | maximale uploadgrootte |
+| `STEMKAST_BUNDEL_VOORAF` | `1` | bundels alvast maken na het scheiden (0 = pas bij het downloaden) |
+| `STEMKAST_BUNDEL_CACHE_MB` | `2500` | hoeveel ruimte de klaargezette bundels samen mogen innemen |
 
 ## Elke stemband op een eigen kanaal
 
@@ -156,7 +158,7 @@ naast elkaar. Dat zit in het mengpaneel, in de balk boven de kanalen:
 
 | Knop | Wat je krijgt |
 |---|---|
-| **Meerkanaals WAV** | één `.wav` met evenveel kanalen als stembanden, 24-bits PCM. Audacity, Reaper, Logic en Audition zetten dit direct als aparte sporen neer. |
+| **Meerkanaals WAV** | één `.wav` met evenveel kanalen als stembanden, 16-bits PCM (net als de stembanden zelf). Audacity, Reaper, Logic en Audition zetten dit direct als aparte sporen neer. |
 | **Losse tracks** | een `.mka` (Matroska) met één **benoemde** audiotrack per stemband, verliesvrij (FLAC). In VLC of mpv kies je per track wat je hoort. |
 | **Zip met stembanden** | de losse FLAC-bestanden plus een `LEES-MIJ.txt` met de motor, de licentie en de volgorde. |
 
@@ -197,8 +199,15 @@ Een stereostemband wordt voor het meerkanaals bestand naar één kanaal gemixt �
 "iedere stemband op een apart kanaal" betekent één kanaal per stemband, niet twee.
 De losse FLAC-bestanden en de Matroska-tracks blijven wel stereo.
 
-De bundel wordt bij het eerste verzoek gemaakt en daarna bewaard, dus de tweede
-keer is hij direct klaar.
+De bundels worden **meteen na het scheiden alvast gemaakt**, dus als je op de knop
+drukt begint de download direct. Is een bundel er toch niet (bijvoorbeeld omdat
+hij is opgeruimd), dan zegt de knop "Bundel maken…" en begint de download zodra
+hij klaar is in plaats van stil te wachten.
+
+Omdat die bundels ruimte kosten (een meerkanaals WAV van vier minuten is ± 127 MB)
+worden de oudste opgeruimd zodra ze samen boven de 2,5 GB komen; zo'n bundel wordt
+bij een volgend verzoek gewoon opnieuw gemaakt. Met `STEMKAST_BUNDEL_VOORAF=0` zet
+je het vooraf bouwen uit en met `STEMKAST_BUNDEL_CACHE_MB` stel je de grens bij.
 
 ## Prestaties en geheugen
 
