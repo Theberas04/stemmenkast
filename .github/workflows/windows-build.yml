@@ -18,7 +18,9 @@ permissions:
   contents: write
 
 concurrency:
-  group: windows-build-${{ github.ref }}
+  # De variant hoort in de groep: zonder dat annuleert de ene bouw de andere,
+  # want ze delen dezelfde tak.
+  group: windows-build-${{ github.ref }}-${{ inputs.variant }}
   cancel-in-progress: true
 
 jobs:
