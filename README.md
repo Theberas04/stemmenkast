@@ -72,15 +72,14 @@ Er zijn twee versies:
 | Bestand | Waarvoor |
 |---|---|
 | `Stemmenkast-Windows.zip` | rekenen op de processor — kleinste download (± 209 MB) |
-| `Stemmenkast-Windows-GPU.zip` + `Stemmenkast-GPU-bibliotheken.zip` | met CUDA 13: gebruikt een **NVIDIA**-grafische kaart als die er is |
+| `Stemmenkast-Windows-GPU.zip` | met CUDA 13: gebruikt een **NVIDIA**-grafische kaart als die er is (± 1,94 GB) |
 
-De GPU-versie bestaat uit **twee bestanden**, omdat de CUDA-bibliotheken van
-NVIDIA er samen met de app niet in één download passen (GitHub stopt bij 2 GB).
-Pak ze allebei uit in dezelfde map: eerst de app, dan de bibliotheken — de map
-`_internal` komt dan vanzelf op de juiste plek. In de app staat een
-`LEES-MIJ-GPU.txt` met dezelfde uitleg.
+De GPU-versie is één bestand van bijna 2 GB: de CUDA-bibliotheken van NVIDIA
+zitten erin. Groter kan GitHub niet uitgeven, dus mocht een volgende
+CUDA-versie er niet meer in passen, dan splitst de bouwstraat hem automatisch in
+twee delen (dat staat in de bouwlog).
 
-Die twee delen zijn samen groot, maar doen hetzelfde nummer in een fractie van de
+Die 1,94 GB is groot, maar doet hetzelfde nummer in een fractie van de
 tijd. Bij DeFormer is dat het verschil tussen uren en minuten: dat model is gemaakt
 voor een grafische kaart. Heeft je pc geen NVIDIA-kaart, of een te oud
 stuurprogramma, dan rekent de GPU-versie gewoon op de processor — je verliest er

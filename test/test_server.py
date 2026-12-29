@@ -615,6 +615,49 @@ class CudaSplitsTests(unittest.TestCase):
             self.assertEqual(m.splits(app, Path(tmp) / "uit"), 1)
 
 
+class ZipLimietTests(unittest.TestCase):
+    """Een release-asset mag niet groter zijn dan 2 GB (GitHub weigert dat).
+
+    Daar liep de eerste GPU-bouw op stuk: de upload klapte pas achteraf op
+    'size must be less than 2147483648'. De ZIP-maker meldt het nu zelf.
+    """
+
+    @staticmethod
+    def _laad():
+        import importlib.util
+        pad = HIER / "scripts" / "maak-zip.py"
+        spec = importlib.util.spec_from_file_location("maak_zip", pad)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def _maak_app(self, map_: Path) -> None:
+        (map_ / "_internal" / "public").mkdir(parents=True)
+        (map_ / "_internal" / "worker").mkdir(parents=True)
+        (map_ / "_internal" / "_soundfile_data").mkdir(parents=True)
+        (map_ / "Stemmenkast.exe").write_bytes(b"MZ")
+        (map_ / "_internal" / "public" / "index.html").write_text("<html>", encoding="utf-8")
+        for naam in ("separate.py", "bundel.py", "proef.py", "engines.py", "modellen.py"):
+            (map_ / "_internal" / "worker" / naam).write_text("#\n", encoding="utf-8")
+        (map_ / "_internal" / "_soundfile_data" / "libsndfile_x64.dll").write_bytes(b"x")
+
+    def test_te_groot_geeft_code_3(self) -> None:
+        m = self._laad()
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / "app"
+            self._maak_app(app)
+            # de grens tijdelijk heel laag leggen: dan is elke ZIP te groot
+            m.LIMIET = 10
+            self.assertEqual(m.maak(app, Path(tmp) / "uit.zip", "app"), 3)
+
+    def test_onder_de_grens_is_goed(self) -> None:
+        m = self._laad()
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / "app"
+            self._maak_app(app)
+            self.assertEqual(m.maak(app, Path(tmp) / "uit.zip", "app"), 0)
+
+
 class AuthTests(unittest.TestCase):
     def setUp(self) -> None:
         self.oud = server.WACHTWOORD

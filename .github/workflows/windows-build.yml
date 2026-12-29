@@ -189,34 +189,44 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $soort = "${{ inputs.variant }}"
           if ($soort -eq "cuda") {
-            # De CUDA-bibliotheken van NVIDIA eruit en apart zetten. Samen met de
-            # app komen we boven de 2 GB die GitHub voor een release-asset
-            # toestaat, en snijden in die bibliotheken is niet veilig: cuDNN,
-            # cuBLAS, cuFFT, cuRAND, cuSPARSE, NCCL en NVSHMEM staan allemaal in
-            # de keten van libtorch_cuda. Dus alles blijft heel, in twee delen.
-            # splits-cuda.py zoekt ze op naam en onthoudt waar ze stonden.
-            python scripts\splits-cuda.py "dist\Stemmenkast" "dist\gpu-bib"
-            if ($LASTEXITCODE -ne 0) { throw "kon de CUDA-bibliotheken niet apart zetten" }
-            @(
-              'Stemmenkast voor Windows -- met grafische kaart (NVIDIA)',
-              '',
-              'Dit is deel 1 van 2. Pak ook deel 2 uit:',
-              '    Stemmenkast-GPU-bibliotheken.zip',
-              'in DEZELFDE map als waarin nu Stemmenkast.exe staat.',
-              '',
-              'Zonder deel 2 start de app wel, maar rekent hij op de processor.',
-              'Onderaan de pagina zie je wat hij gebruikt.'
-            ) | Set-Content "dist\Stemmenkast\LEES-MIJ-GPU.txt" -Encoding utf8
-            @(
-              'De CUDA-bibliotheken van NVIDIA voor Stemmenkast -- deel 2 van 2.',
-              '',
-              'Pak deze uit in de map waar Stemmenkast.exe staat (de map _internal',
-              'komt dan op de juiste plek).'
-            ) | Set-Content "dist\gpu-bib\LEES-MIJ.txt" -Encoding utf8
+            # Eén bestand is het prettigst, en met CUDA 13 past het: de hele
+            # bundel is ongeveer 1,94 GB en GitHub staat 2 GB toe. Past het niet
+            # meer (bij een volgende CUDA-versie bijvoorbeeld), dan zegt
+            # maak-zip.py dat met code 3 en splitsen we hem in twee delen --
+            # de CUDA-bibliotheken van NVIDIA staan namelijk allemaal in de keten
+            # van libtorch_cuda, dus weglaten kan niet.
             python scripts\maak-zip.py "dist\Stemmenkast" "Stemmenkast-Windows-GPU.zip" app
-            python scripts\maak-zip.py "dist\gpu-bib" "Stemmenkast-GPU-bibliotheken.zip" bibliotheken
+            if ($LASTEXITCODE -eq 3) {
+              Write-Host "Te groot voor een release-asset: ik splits hem in twee delen."
+              Remove-Item "Stemmenkast-Windows-GPU.zip" -Force
+              python scripts\splits-cuda.py "dist\Stemmenkast" "dist\gpu-bib"
+              if ($LASTEXITCODE -ne 0) { throw "kon de CUDA-bibliotheken niet apart zetten" }
+              @(
+                'Stemmenkast voor Windows -- met grafische kaart (NVIDIA)',
+                '',
+                'Dit is deel 1 van 2. Pak ook deel 2 uit:',
+                '    Stemmenkast-GPU-bibliotheken.zip',
+                'in DEZELFDE map als waarin nu Stemmenkast.exe staat.',
+                '',
+                'Zonder deel 2 start de app wel, maar rekent hij op de processor.',
+                'Onderaan de pagina zie je wat hij gebruikt.'
+              ) | Set-Content "dist\Stemmenkast\LEES-MIJ-GPU.txt" -Encoding utf8
+              @(
+                'De CUDA-bibliotheken van NVIDIA voor Stemmenkast -- deel 2 van 2.',
+                '',
+                'Pak deze uit in de map waar Stemmenkast.exe staat (de map _internal',
+                'komt dan op de juiste plek).'
+              ) | Set-Content "dist\gpu-bib\LEES-MIJ.txt" -Encoding utf8
+              python scripts\maak-zip.py "dist\Stemmenkast" "Stemmenkast-Windows-GPU.zip" app
+              if ($LASTEXITCODE -ne 0) { throw "kon de app niet inpakken" }
+              python scripts\maak-zip.py "dist\gpu-bib" "Stemmenkast-GPU-bibliotheken.zip" bibliotheken
+              if ($LASTEXITCODE -ne 0) { throw "kon de bibliotheken niet inpakken" }
+            } elseif ($LASTEXITCODE -ne 0) {
+              throw "kon de app niet inpakken"
+            }
           } else {
             python scripts\maak-zip.py "dist\Stemmenkast" "Stemmenkast-Windows.zip" app
+            if ($LASTEXITCODE -ne 0) { throw "kon de app niet inpakken" }
           }
 
       - name: Upload Windows package
@@ -248,9 +258,13 @@ jobs:
           # Oude naam opruimen als deze variant eerder anders heette
           gh release upload $tag $zip --repo $env:GITHUB_REPOSITORY --clobber
           if ($LASTEXITCODE -ne 0) { throw "could not upload the ZIP to the release" }
-          if ($soort -eq "cuda") {
+          if (Test-Path "Stemmenkast-GPU-bibliotheken.zip") {
             gh release upload $tag "Stemmenkast-GPU-bibliotheken.zip" --repo $env:GITHUB_REPOSITORY --clobber
             if ($LASTEXITCODE -ne 0) { throw "could not upload the library ZIP to the release" }
+          } elseif ($soort -eq "cuda") {
+            # Deze bouw is één bestand; een oude deel 2 zou alleen maar verwarren.
+            gh release delete-asset $tag "Stemmenkast-GPU-bibliotheken.zip" --repo $env:GITHUB_REPOSITORY --yes 2>$null
+            Write-Host "geen deel 2 in deze bouw (één bestand)"
           }
 
       # De app leest zijn eigen versie en de download-URL uit dit manifest; het
@@ -279,9 +293,9 @@ jobs:
             gebouwd  = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
             commit   = $env:GITHUB_SHA
           }
-          if ($soort -eq "cuda") {
-            # De GPU-versie komt in twee delen; deel 2 staat er ook in, zodat de
-            # app (of een mens) kan nakijken of hij alles heeft.
+          if (Test-Path "Stemmenkast-GPU-bibliotheken.zip") {
+            # Alleen als de bundel niet in één bestand paste; dan staat deel 2 er
+            # ook in, zodat de app (of een mens) kan nakijken of alles er is.
             $bib = Get-Item "Stemmenkast-GPU-bibliotheken.zip"
             $manifest["deel2"] = [ordered]@{
               bestand = $bib.Name

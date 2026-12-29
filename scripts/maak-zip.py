@@ -55,6 +55,12 @@ def zoek(namen: list[str], patroon: str) -> bool:
     return patroon in namen
 
 
+# GitHub weigert release-assets boven de 2 GB; daar liep de eerste GPU-bouw op
+# stuk. Deze grens staat hier zodat de bouw het meldt in plaats van dat de upload
+# er pas op klapt.
+LIMIET = 2 * 1024**3
+
+
 def maak(bron: Path, uit: Path, soort: str = "app") -> int:
     if not bron.is_dir():
         print(f"Map ontbreekt: {bron}", file=sys.stderr)
@@ -80,6 +86,12 @@ def maak(bron: Path, uit: Path, soort: str = "app") -> int:
     mb = uit.stat().st_size / 1048576
     print(f"ZIP klaar: {uit} ({soort}) -- {mb:.1f} MB, {len(namen)} bestanden, "
           f"{len(bestanden)} bestanden uit {bron}")
+    if uit.stat().st_size > LIMIET:
+        # 3 betekent: wel gemaakt, maar te groot voor een release-asset. De
+        # bouwstraat kan hem dan in twee delen splitsen.
+        print(f"Let op: {mb:.0f} MB is groter dan de {LIMIET / 1048576:.0f} MB die "
+              f"GitHub voor een release-asset toestaat.", file=sys.stderr)
+        return 3
     return 0
 
 
