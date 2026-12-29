@@ -692,10 +692,21 @@ class AppVensterTests(unittest.TestCase):
 
     def test_op_deze_machine_geen_windowsvenster(self) -> None:
         app = self._app()
-        # geen Windows: dan hoort er niets geprobeerd te worden
-        self.assertEqual(app.webview2(), (False, ""))
-        self.assertFalse(app._venster_met_titel("Stemmenkast"))
-        self.assertFalse(app._app_venster("http://127.0.0.1:1"))
+        if os.name != "nt":
+            # geen Windows: dan hoort er niets geprobeerd te worden
+            self.assertEqual(app.webview2(), (False, ""))
+            self.assertFalse(app._venster_met_titel("Stemmenkast"))
+            self.assertFalse(app._app_venster("http://127.0.0.1:1"))
+            return
+        # Op Windows: de runtime is er of niet, maar het antwoord moet kloppen.
+        # Wat we hier niet doen is _app_venster aanroepen -- dat opent echt een
+        # browser, en dat wil je niet in een test.
+        aanwezig, versie = app.webview2()
+        self.assertIsInstance(aanwezig, bool)
+        self.assertIsInstance(versie, str)
+        if aanwezig:
+            self.assertNotEqual(versie, "", "aanwezig zonder versie is geen antwoord")
+        self.assertIsInstance(app._venster_met_titel("Stemmenkast"), bool)
 
     def test_paginatitel_past_bij_het_venster(self) -> None:
         # De app zoekt zijn app-venster op titel, en die titel komt van de pagina.
