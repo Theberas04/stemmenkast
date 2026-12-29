@@ -187,8 +187,9 @@ jobs:
             # toestaat, en snijden in die bibliotheken is niet veilig: cuDNN,
             # cuBLAS, cuFFT, cuRAND, cuSPARSE, NCCL en NVSHMEM staan allemaal in
             # de keten van libtorch_cuda. Dus alles blijft heel, in twee delen.
-            New-Item -ItemType Directory -Force -Path "dist\gpu-bib\_internal" | Out-Null
-            Move-Item "dist\Stemmenkast\_internal\nvidia" "dist\gpu-bib\_internal\nvidia"
+            # splits-cuda.py zoekt ze op naam en onthoudt waar ze stonden.
+            python scripts\splits-cuda.py "dist\Stemmenkast" "dist\gpu-bib"
+            if ($LASTEXITCODE -ne 0) { throw "kon de CUDA-bibliotheken niet apart zetten" }
             @(
               'Stemmenkast voor Windows -- met grafische kaart (NVIDIA)',
               '',

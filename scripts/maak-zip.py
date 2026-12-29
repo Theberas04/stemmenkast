@@ -40,9 +40,11 @@ NODIG: dict[str, list[str]] = {
         "_internal/_soundfile_data/libsndfile_x64.dll",
     ],
     "bibliotheken": [
-        "_internal/nvidia/cudnn/bin/*.dll",
-        "_internal/nvidia/cublas/bin/*.dll",
-        "_internal/nvidia/cufft/bin/*.dll",
+        # Waar PyInstaller ze ook neerzet: het zijn de DLL's van NVIDIA. Een
+        # vaste map werkt niet -- die bleek per versie te verschillen.
+        "*cudnn*.dll",
+        "*cublas*.dll",
+        "*cufft*.dll",
     ],
 }
 

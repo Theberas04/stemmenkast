@@ -560,6 +560,59 @@ class ApparaatTests(unittest.TestCase):
         self.assertIn("maar deze versie rekent op de processor", pagina)
 
 
+class CudaSplitsTests(unittest.TestCase):
+    """De CUDA-bibliotheken apart zetten mag niet van een vaste map uitgaan.
+
+    De eerste poging ging uit van _internal\\nvidia en dat bleek niet te bestaan;
+    PyInstaller zet ze per versie ergens anders neer. Zoeken op naam en de plek
+    bewaren is de aanpak die daar niet van afhangt.
+    """
+
+    @staticmethod
+    def _laad():
+        import importlib.util
+        pad = HIER / "scripts" / "splits-cuda.py"
+        spec = importlib.util.spec_from_file_location("splits_cuda", pad)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_herkent_cuda_bibliotheken(self) -> None:
+        m = self._laad()
+        self.assertTrue(m.is_cuda_dll(Path("cudnn64_9.dll")))
+        self.assertTrue(m.is_cuda_dll(Path("cublasLt64_12.dll")))
+        self.assertTrue(m.is_cuda_dll(Path("nvJitLink64_12.dll")))
+        # en dit hoort in de app te blijven
+        self.assertFalse(m.is_cuda_dll(Path("torch_cuda.dll")))
+        self.assertFalse(m.is_cuda_dll(Path("libsndfile_x64.dll")))
+        self.assertFalse(m.is_cuda_dll(Path("python312.dll")))
+        self.assertFalse(m.is_cuda_dll(Path("cudnn.txt")))
+
+    def test_splitsen_bewaart_de_plek(self) -> None:
+        m = self._laad()
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / "app"
+            lib = app / "_internal" / "torch" / "lib"
+            lib.mkdir(parents=True)
+            (lib / "torch_cuda.dll").write_bytes(b"x")
+            (lib / "cudnn64_9.dll").write_bytes(b"xx")
+            uit = Path(tmp) / "uit"
+            self.assertEqual(m.splits(app, uit), 0)
+            # de niet-CUDA blijft, de CUDA gaat apart met hetzelfde pad
+            self.assertTrue((lib / "torch_cuda.dll").exists())
+            self.assertFalse((lib / "cudnn64_9.dll").exists())
+            self.assertTrue((uit / "_internal" / "torch" / "lib" / "cudnn64_9.dll").exists())
+
+    def test_niets_gevonden_is_een_fout(self) -> None:
+        """Zonder CUDA-bibliotheken zou de app stil op de processor terugvallen."""
+        m = self._laad()
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / "app"
+            app.mkdir(parents=True)
+            (app / "torch_cuda.dll").write_bytes(b"x")
+            self.assertEqual(m.splits(app, Path(tmp) / "uit"), 1)
+
+
 class AuthTests(unittest.TestCase):
     def setUp(self) -> None:
         self.oud = server.WACHTWOORD
