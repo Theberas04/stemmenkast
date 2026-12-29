@@ -558,6 +558,8 @@ class ApparaatTests(unittest.TestCase):
         pagina = (server.PUBLIC / "index.html").read_text(encoding="utf-8")
         self.assertIn("function apparaatTekst", pagina)
         self.assertIn("maar deze versie rekent op de processor", pagina)
+        # de ingebouwde Intel-kaart mag niet als 'de' kaart genoemd worden
+        self.assertIn("nvidia|geforce|rtx", pagina)
 
 
 class CudaSplitsTests(unittest.TestCase):

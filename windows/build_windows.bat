@@ -21,11 +21,13 @@ if "%PYTHON%"=="" set PYTHON=python
 echo === Python ===
 %PYTHON% -V || exit /b 1
 
-REM De index-url bepaalt of torch een grafische kaart kan gebruiken. cu126 werkt
-REM op elke NVIDIA-kaart met een redelijk recente stuurprogramma-versie; kan
-REM torch de kaart niet gebruiken, dan rekent de app gewoon op de processor.
+REM De index-url bepaalt of torch een grafische kaart kan gebruiken.
+REM cu130 (CUDA 13) is nodig voor de nieuwste kaarten: de RTX 50-serie is
+REM sm_120, en cu126 kent die architectuur niet eens -- dan klapt de app erop
+REM met "no kernel image is available for execution". Kan torch de kaart niet
+REM gebruiken, dan rekent de app gewoon op de processor.
 if /I "%SOORT%"=="cuda" (
-  set TORCH_INDEX=https://download.pytorch.org/whl/cu126
+  set TORCH_INDEX=https://download.pytorch.org/whl/cu130
 ) else (
   set TORCH_INDEX=https://download.pytorch.org/whl/cpu
 )

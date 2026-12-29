@@ -127,6 +127,13 @@ jobs:
               throw "Dit hoort een CUDA-bouw te zijn, maar torch.version.cuda is leeg."
             }
             Write-Host "CUDA-versie in de bundel: $($uit.versies.cuda)"
+            Write-Host "architecturen: $($uit.versies.arch)"
+            # Tom heeft een RTX 5070 (Blackwell, sm_120). Zonder die architectuur
+            # start de app wel maar klapt hij op de kaart met 'no kernel image is
+            # available for execution on the device' -- dus dit is een harde eis.
+            if ($uit.versies.arch -notmatch "sm_120") {
+              throw "Deze bouw mist sm_120 (RTX 50-serie); architecturen: $($uit.versies.arch)"
+            }
           } else {
             if ($uit.versies.cuda) {
               throw "Dit hoort de processorbouw te zijn, maar torch meldt CUDA $($uit.versies.cuda)."

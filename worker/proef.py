@@ -68,6 +68,9 @@ def main(argv: list[str] | None = None) -> int:
 
         versies["cuda"] = str(getattr(torch.version, "cuda", "") or "")
         versies["cuda_beschikbaar"] = str(torch.cuda.is_available())
+        # Voor welke grafische kaarten deze bouw kernels heeft. Zonder sm_120
+        # kan een RTX 50-serie (Blackwell) niet rekenen, ook al is de kaart er.
+        versies["arch"] = ",".join(torch.cuda.get_arch_list())
         if torch.cuda.is_available():
             versies["kaart"] = torch.cuda.get_device_name(0)
     except Exception as fout:  # pragma: no cover

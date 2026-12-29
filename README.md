@@ -72,7 +72,7 @@ Er zijn twee versies:
 | Bestand | Waarvoor |
 |---|---|
 | `Stemmenkast-Windows.zip` | rekenen op de processor — kleinste download (± 209 MB) |
-| `Stemmenkast-Windows-GPU.zip` + `Stemmenkast-GPU-bibliotheken.zip` | met de CUDA-versie van PyTorch: gebruikt een **NVIDIA**-grafische kaart als die er is |
+| `Stemmenkast-Windows-GPU.zip` + `Stemmenkast-GPU-bibliotheken.zip` | met CUDA 13: gebruikt een **NVIDIA**-grafische kaart als die er is |
 
 De GPU-versie bestaat uit **twee bestanden**, omdat de CUDA-bibliotheken van
 NVIDIA er samen met de app niet in één download passen (GitHub stopt bij 2 GB).

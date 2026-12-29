@@ -367,11 +367,20 @@ function apparaatTekst() {
   const kaart = STAAT.grafischeKaart || "";
   const gedaan = (STAAT.jobs || []).filter(j => j.apparaat);
   const gebruikt = gedaan.length ? gedaan[0].apparaat : "";
+  // Een pc heeft vaak ook een ingebouwde Intel-kaart; noem de echte kaart, niet
+  // de hele lijst. Anders leest het als 'er zit een kaart in, maar welke?'
+  const losse = kaart.split(";").map(s => s.trim()).filter(Boolean);
+  const echte = losse.find(k => /nvidia|geforce|rtx|gtx|radeon|quadro|arc/i.test(k)) || "";
+  const naam = echte || kaart;
   if (gebruikt === "cuda" || gebruikt === "mps") {
-    return " Rekenen gebeurt op de grafische kaart (" + (kaart || gebruikt) + ").";
+    return " Rekenen gebeurt op de grafische kaart" + (naam ? " (" + naam + ")" : "") + ".";
+  }
+  if (naam) {
+    return " Er zit een grafische kaart in deze pc (" + naam +
+      "), maar deze versie rekent op de processor.";
   }
   if (kaart) {
-    return " Er zit een grafische kaart in deze pc (" + kaart +
+    return " Er is een grafische kaart gevonden (" + kaart +
       "), maar deze versie rekent op de processor.";
   }
   return " Geen grafische kaart gevonden: rekenen gebeurt op de processor.";
