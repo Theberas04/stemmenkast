@@ -672,6 +672,48 @@ class GeheugenTests(unittest.TestCase):
             self.assertEqual(pogingen, ["cuda", "cpu"], "hij hoort het op de processor over te doen")
 
 
+class AppVensterTests(unittest.TestCase):
+    """Het venster: eigen venster, anders Edge als app-venster, anders browser.
+
+    Tom kreeg 'het opent nog altijd in de browser'. De tussenstap (Edge of Chrome
+    als app-venster: geen tabbladen, geen adresbalk) is er zodat dat niet meer
+    gebeurt als de WebView2-runtime ontbreekt.
+    """
+
+    @staticmethod
+    def _app():
+        import importlib.util
+
+        pad = HIER / "windows" / "stemmenkast_app.py"
+        specificatie = importlib.util.spec_from_file_location("stemmenkast_app", pad)
+        module = importlib.util.module_from_spec(specificatie)
+        specificatie.loader.exec_module(module)
+        return module
+
+    def test_op_deze_machine_geen_windowsvenster(self) -> None:
+        app = self._app()
+        # geen Windows: dan hoort er niets geprobeerd te worden
+        self.assertEqual(app.webview2(), (False, ""))
+        self.assertFalse(app._venster_met_titel("Stemmenkast"))
+        self.assertFalse(app._app_venster("http://127.0.0.1:1"))
+
+    def test_paginatitel_past_bij_het_venster(self) -> None:
+        # De app zoekt zijn app-venster op titel, en die titel komt van de pagina.
+        # Verandert iemand die, dan merkt de app niet meer dat het venster dicht
+        # gaat en blijft hij draaien.
+        app = self._app()
+        inhoud = (server.PUBLIC / "index.html").read_text(encoding="utf-8")
+        titel = inhoud.split("<title>", 1)[1].split("</title>", 1)[0].strip()
+        self.assertTrue(titel.startswith(app.VENSTER_TITEL),
+                        f"paginatitel {titel!r} begint niet met {app.VENSTER_TITEL!r}")
+
+    def test_de_volgorde_van_terugvallen_staat_vast(self) -> None:
+        bron = (HIER / "windows" / "stemmenkast_app.py").read_text(encoding="utf-8")
+        self.assertIn("if _eigen_venster(adres):", bron)
+        self.assertIn("if _app_venster(adres):", bron)
+        self.assertIn("return _hulpvenster(adres, poort)", bron)
+
+
 class CudaSplitsTests(unittest.TestCase):
     """De CUDA-bibliotheken apart zetten mag niet van een vaste map uitgaan.
 

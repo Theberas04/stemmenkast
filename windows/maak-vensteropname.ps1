@@ -68,6 +68,9 @@ public class VensterZoeker {
 $Exe = (Resolve-Path $Exe).Path
 $Uit = [System.IO.Path]::GetFullPath((Join-Path (Get-Location) $Uit))
 $env:STEMKAST_OPEN_BROWSER = "0"
+# Ook de terugval op een app-venster uit: op de bouwstraat is er geen echt
+# bureaublad, en een Edge-venster zou de vensterzoekopdracht in de war sturen.
+$env:STEMKAST_APP_VENSTER = "0"
 
 $info = New-Object System.Diagnostics.ProcessStartInfo
 $info.FileName = $Exe

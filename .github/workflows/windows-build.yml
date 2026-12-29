@@ -109,6 +109,10 @@ jobs:
           if ($timedOut) { throw "The packaged app did not finish its selftest within seven minutes." }
           Write-Host "steps: $($uit.stappen -join ' -> ')"
           Write-Host "versies: $($uit.versies | ConvertTo-Json -Compress)"
+          # Waarmee de app zijn venster opent: het eigen venster (WebView2) of de
+          # terugval op Edge/Chrome als app-venster.
+          Write-Host "venster: webview2-runtime=$($uit.webview2_runtime) pywebview=$($uit.webview)"
+          Write-Host "browsers: $($uit.browsers -join ', ')"
           if (-not $uit.ok) {
             $fouten = ($uit.fouten | ConvertTo-Json -Compress)
             throw "The packaged app failed its selftest: $fouten"

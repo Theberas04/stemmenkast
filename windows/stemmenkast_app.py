@@ -171,6 +171,8 @@ def _eigen_venster(adres: str) -> bool:
     if os.environ.get("STEMKAST_EIGEN_VENSTER", "1").strip().lower() in ("0", "nee", "false"):
         log("eigen venster staat uit (STEMKAST_EIGEN_VENSTER)")
         return False
+    aanwezig, versie = webview2()
+    log(f"WebView2-runtime: {'aanwezig ' + versie if aanwezig else 'niet gevonden'}")
     try:
         import webview  # noqa: PLC0415
     except Exception as fout:
@@ -187,6 +189,138 @@ def _eigen_venster(adres: str) -> bool:
     except Exception as fout:
         log(f"eigen venster mislukt: {type(fout).__name__}: {fout}")
         return False
+
+
+# ---------------------------------------------------------------------------
+# Terugval: de browser als app-venster
+# ---------------------------------------------------------------------------
+def webview2() -> tuple[bool, str]:
+    """Is de WebView2-runtime van Microsoft er, en welke versie?
+
+    pywebview gebruikt die op Windows voor het eigen venster. Zonder de runtime
+    kan dat venster niet openen, hoe goed pywebview ook meegebundeld is -- en dan
+    belandt de gebruiker in een browser, precies wat we niet willen. Vandaar dat
+    we het hier kunnen navragen in plaats van te gokken.
+    """
+    if os.name != "nt":
+        return False, ""
+    try:
+        import winreg  # noqa: PLC0415
+    except ImportError:
+        return False, ""
+    sleutels = (
+        r"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients"
+        r"\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+        r"SOFTWARE\Microsoft\EdgeUpdate\Clients"
+        r"\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+    )
+    for stam in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        for sleutel in sleutels:
+            try:
+                with winreg.OpenKey(stam, sleutel) as sleutelhanger:
+                    versie, _ = winreg.QueryValueEx(sleutelhanger, "pv")
+            except OSError:
+                continue
+            if versie and str(versie) != "0.0.0.0":
+                return True, str(versie)
+    return False, ""
+
+
+def _browser_paden() -> list[Path]:
+    """Waar Edge en Chrome staan, als ze er zijn. Edge is er op elke Windows-pc."""
+    mappen = [os.environ.get("ProgramFiles", r"C:\Program Files"),
+              os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+              os.environ.get("LOCALAPPDATA", "")]
+    kandidaten: list[Path] = []
+    for map_ in mappen:
+        if not map_:
+            continue
+        kandidaten += [
+            Path(map_) / "Microsoft" / "Edge" / "Application" / "msedge.exe",
+            Path(map_) / "Google" / "Chrome" / "Application" / "chrome.exe",
+        ]
+    return [pad for pad in kandidaten if pad.exists()]
+
+
+def _venster_met_titel(begin: str) -> bool:
+    """Staat er een zichtbaar venster waarvan de titel zo begint?
+
+    Alleen op Windows en met de systeembestanden zelf: we hebben geen zin om
+    hiervoor nog een pakket mee te bundelen.
+    """
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        gevonden = ctypes.c_bool(False)
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def bezoek(venster, _gegevens):
+            if not user32.IsWindowVisible(venster):
+                return True
+            lengte = user32.GetWindowTextLengthW(venster)
+            if lengte <= 0:
+                return True
+            buffer = ctypes.create_unicode_buffer(lengte + 1)
+            user32.GetWindowTextW(venster, buffer, lengte + 1)
+            if buffer.value.strip().startswith(begin):
+                gevonden.value = True
+                return False
+            return True
+
+        user32.EnumWindows(bezoek, 0)
+        return bool(gevonden.value)
+    except Exception as fout:
+        log(f"venster zoeken mislukt: {type(fout).__name__}: {fout}")
+        return False
+
+
+def _app_venster(adres: str, wacht: float = 30.0) -> bool:
+    """Open de app als venster van Edge of Chrome: geen tabbladen, geen adresbalk.
+
+    Dit is de tussenstap voor pc's waar het eigen venster niet lukt (meestal
+    omdat de WebView2-runtime ontbreekt). Edge staat op elke Windows-pc, dus dit
+    werkt vrijwel overal, en het ziet uit als een programma in plaats van als een
+    tabblad. Lukt het niet, dan geven we False terug en volgt de browser.
+    """
+    if os.name != "nt":
+        return False
+    if os.environ.get("STEMKAST_APP_VENSTER", "1").strip().lower() in ("0", "nee", "false"):
+        log("app-venster staat uit (STEMKAST_APP_VENSTER)")
+        return False
+    for pad in _browser_paden():
+        try:
+            subprocess.Popen([str(pad), f"--app={adres}", "--window-size=1200,830"],
+                             close_fds=True)
+        except OSError as fout:
+            log(f"{pad.name} starten mislukt: {fout}")
+            continue
+        log(f"app-venster gestart met {pad.name}")
+        # Het venster is van de browser, niet van ons. Blijf dus kijken of het er
+        # is: zonder deze controle zou de app meteen stoppen en keek de gebruiker
+        # tegen een dode pagina aan.
+        einde = time.time() + wacht
+        while time.time() < einde:
+            if _venster_met_titel(VENSTER_TITEL):
+                return _blijf_bij_venster()
+        log("geen app-venster gezien; ik val terug op de browser")
+        return False
+    return False
+
+
+def _blijf_bij_venster() -> bool:
+    """Blijf draaien zolang het app-venster open is."""
+    gezien = False
+    while True:
+        if _venster_met_titel(VENSTER_TITEL):
+            gezien = True
+        elif gezien:
+            log("app-venster gesloten")
+            return True
+        time.sleep(1.0)
 
 
 def _hulpvenster(adres: str, poort: int) -> int:
@@ -299,7 +433,10 @@ def launcher() -> int:
 
     if _eigen_venster(adres):
         return 0
-    log("eigen venster niet gelukt; ik val terug op de browser")
+    log("eigen venster niet gelukt; ik probeer de browser als app-venster")
+    if _app_venster(adres):
+        return 0
+    log("ook het app-venster niet gelukt; ik val terug op een gewoon tabblad")
     return _hulpvenster(adres, poort)
 
 
@@ -449,8 +586,12 @@ def selftest(rapport_pad: Path) -> int:
 
         rapport.stap("venster")
         # De app hoort een eigen venster te openen (WebView2), niet de browser.
-        # Lukt dat niet, dan valt hij terug op de browser -- maar dan willen we
-        # het hier weten, niet bij de gebruiker.
+        # Lukt dat niet, dan valt hij terug op Edge/Chrome als app-venster -- maar
+        # dan willen we dat hier weten, niet pas bij de gebruiker.
+        aanwezig, versie = webview2()
+        browsers = [str(pad) for pad in _browser_paden()]
+        rapport.klaar(False, webview2_runtime=f"{aanwezig} {versie}".strip(),
+                      browsers=browsers)
         try:
             import webview  # noqa: PLC0415
             import webview.platforms.winforms  # noqa: F401,PLC0415
