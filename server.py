@@ -56,7 +56,7 @@ PUBLIC = BASIS / "public"
 sys.path.insert(0, str(BASIS / "worker"))
 import engines  # noqa: E402
 
-VERSIE = "1.6.1"
+VERSIE = "1.6.2"
 
 SLOTS: list[dict[str, str]] = engines.stembanden(engines.STANDAARD_MOTOR)
 SLOT_NAMEN = {s["slot"] for s in SLOTS}
@@ -108,6 +108,7 @@ class Opslag:
                     procent INTEGER NOT NULL DEFAULT 0,
                     melding TEXT NOT NULL DEFAULT 'In de wachtrij',
                     eta REAL NOT NULL DEFAULT 0,
+                    apparaat TEXT NOT NULL DEFAULT '',
                     stems TEXT NOT NULL DEFAULT '[]',
                     fout TEXT NOT NULL DEFAULT '',
                     seconden REAL NOT NULL DEFAULT 0,
@@ -122,6 +123,7 @@ class Opslag:
             )
             self._kolom_erbij("jobs", "motor", "TEXT NOT NULL DEFAULT 'demucs'")
             self._kolom_erbij("jobs", "eta", "REAL NOT NULL DEFAULT 0")
+            self._kolom_erbij("jobs", "apparaat", "TEXT NOT NULL DEFAULT ''")
             self.db.commit()
 
     def _kolom_erbij(self, tabel: str, kolom: str, soort: str) -> None:
@@ -546,6 +548,7 @@ class Werknemer(threading.Thread):
             OPSLAG.werk_bij(job_id, status="klaar", procent=100,
                             melding="Klaar", stems=json.dumps(inhoud.get("stems", [])),
                             duur=inhoud.get("duur", 0) or 0, eta=0,
+                            apparaat=inhoud.get("apparaat", "") or "",
                             seconden=inhoud.get("seconden", 0) or 0,
                             voltooid=nu())
         elif fase == "fout":
@@ -557,6 +560,7 @@ class Werknemer(threading.Thread):
                             procent=int(inhoud.get("procent", 0)),
                             melding=inhoud.get("melding", "Bezig"),
                             eta=float(inhoud.get("eta", 0) or 0),
+                            apparaat=inhoud.get("apparaat", "") or "",
                             duur=inhoud.get("duur", 0) or 0)
 
 
@@ -656,6 +660,7 @@ class Afhandelaar(BaseHTTPRequestHandler):
                 "stems": SLOTS,
                 "motoren": engines.motoren(),
                 "volgorde": engines.VOLGORDE,
+                "grafischeKaart": paden.grafische_kaart(),
                 "versie": VERSIE,
                 "wachtwoordVereist": bool(WACHTWOORD),
                 "ingelogd": self._ingelogd(),

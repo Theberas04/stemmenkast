@@ -435,6 +435,38 @@ class BundelTests(unittest.TestCase):
 class VoortgangTests(unittest.TestCase):
     """De resteertijd moet te lezen zijn -- daar keek de gebruiker naar."""
 
+    def test_segment_klaar_filter(self) -> None:
+        """Demucs meldt 'start' en 'end'; alleen 'end' is echte voortgang.
+
+        Met een gewone waarheidstest op 'state' viel alles weg en bleef de balk
+        op 2% staan tot het wegschrijven begon.
+        """
+        import sys
+        sys.path.insert(0, str(HIER / "worker"))
+        import separate
+        self.assertFalse(separate.segment_klaar({"state": "start", "segment_offset": 0}))
+        self.assertTrue(separate.segment_klaar({"state": "end", "segment_offset": 0}))
+        self.assertFalse(separate.segment_klaar({}))
+        self.assertFalse(separate.segment_klaar({"segment_offset": 100}))
+
+    def test_segment_seconden_van_een_zak_modellen(self) -> None:
+        """htdemucs_6s is een zak met modellen zonder eigen 'segment'."""
+        import sys
+        sys.path.insert(0, str(HIER / "worker"))
+        import separate
+
+        class Nep:
+            def __init__(self, **velden):
+                self.__dict__.update(velden)
+
+        # een zak: het segment zit in de modellen erin
+        zak = Nep(models=[Nep(segment=7.8), Nep(segment=7.8)], samplerate=44100)
+        self.assertEqual(separate.segment_seconden(zak), 7.8)
+        # een los model
+        self.assertEqual(separate.segment_seconden(Nep(segment=10.0)), 10.0)
+        # en als er niets te vinden is, valt hij terug op de Demucs-standaard
+        self.assertEqual(separate.segment_seconden(Nep()), 7.8)
+
     def test_duur_tekst(self) -> None:
         import sys
         sys.path.insert(0, str(HIER / "worker"))
@@ -468,6 +500,64 @@ class VoortgangTests(unittest.TestCase):
         self.assertIn("Nog ongeveer", pagina)
         # het percentage hoort als getal naast de balk te staan
         self.assertIn("'%</b>'", pagina)
+
+
+class ApparaatTests(unittest.TestCase):
+    """De app hoort te kunnen vertellen of er een grafische kaart is."""
+
+    def test_grafische_kaart_geeft_tekst(self) -> None:
+        import paden
+        self.assertIsInstance(paden.grafische_kaart(), str)
+
+    def test_kies_apparaat(self) -> None:
+        import sys
+        sys.path.insert(0, str(HIER / "worker"))
+        import separate
+        # een expliciete keuze wordt niet ter discussie gesteld
+        self.assertEqual(separate.kies_apparaat("cpu"), "cpu")
+        self.assertEqual(separate.kies_apparaat("cuda"), "cuda")
+        # en auto komt altijd op iets bruikbaars uit
+        self.assertIn(separate.kies_apparaat("auto"), ("cpu", "cuda", "mps"))
+        self.assertIn(separate.kies_apparaat(""), ("cpu", "cuda", "mps"))
+
+    def test_omgevingsvariabele_wint_van_auto(self) -> None:
+        import os
+        import sys
+        sys.path.insert(0, str(HIER / "worker"))
+        import separate
+        oud = os.environ.get("STEMKAST_APPARAAT")
+        os.environ["STEMKAST_APPARAAT"] = "cpu"
+        try:
+            self.assertEqual(separate.kies_apparaat("auto"), "cpu")
+            self.assertEqual(separate.kies_apparaat(""), "cpu")
+            self.assertEqual(separate.apparaat_naam("cpu"), "de processor")
+            self.assertIn("grafische kaart", separate.apparaat_naam("cuda"))
+        finally:
+            if oud is None:
+                os.environ.pop("STEMKAST_APPARAAT", None)
+            else:
+                os.environ["STEMKAST_APPARAAT"] = oud
+
+    def test_api_noemt_de_kaart(self) -> None:
+        _, _, data = json_verzoek("GET", "/api/stems")
+        self.assertIn("grafischeKaart", data)
+        self.assertIsInstance(data["grafischeKaart"], str)
+
+    def test_apparaat_komt_bij_de_opdracht(self) -> None:
+        job_id = server.OPSLAG.voeg_toe("Op de kaart", "", "", "")
+        map_ = server.NUMMERS / str(job_id)
+        map_.mkdir(parents=True, exist_ok=True)
+        pad = map_ / "status.json"
+        pad.write_text(json.dumps({"fase": "klaar", "procent": 100, "duur": 200,
+                                   "seconden": 30, "stems": [], "apparaat": "cuda"}),
+                       encoding="utf-8")
+        server.Werknemer()._lees_status(job_id, pad)
+        self.assertEqual(server.OPSLAG.haal(job_id)["apparaat"], "cuda")
+
+    def test_pagina_verzint_niets_over_de_kaart(self) -> None:
+        pagina = (server.PUBLIC / "index.html").read_text(encoding="utf-8")
+        self.assertIn("function apparaatTekst", pagina)
+        self.assertIn("maar deze versie rekent op de processor", pagina)
 
 
 class AuthTests(unittest.TestCase):

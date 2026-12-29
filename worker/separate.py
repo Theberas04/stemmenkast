@@ -117,6 +117,68 @@ def duur_tekst(seconden: float) -> str:
     return f"{uren} uur {minuten} min"
 
 
+def segment_klaar(d: dict) -> bool:
+    """Is dit het einde van een segment?
+
+    Demucs meldt elk segment twee keer: bij 'start' en bij 'end'. Alleen 'end'
+    betekent dat er echt een stuk klaar is. Eerder stond hier een gewone
+    waarheidstest op 'state', en omdat 'end' ook waar is viel álles weg: de balk
+    bleef op 2% staan tot het wegschrijven begon.
+    """
+    return d.get("state") == "end"
+
+
+def segment_seconden(model) -> float:
+    """Hoe lang één segment is, in seconden.
+
+    htdemucs_6s is een zak met modellen (BagOfModels); die heeft zelf geen
+    'segment', de modellen erin wel. Zonder deze omweg klapt de voortgang eruit
+    met "'BagOfModels' object has no attribute 'segment'".
+    """
+    for kandidaat in [model] + list(getattr(model, "models", []) or []):
+        waarde = getattr(kandidaat, "segment", None)
+        if waarde:
+            return float(waarde)
+    return 7.8  # de standaardsegmenteerlengte van Demucs
+
+
+def kies_apparaat(gevraagd: str = "auto") -> str:
+    """De grafische kaart als het kan, anders de processor.
+
+    De Windows-app wordt met de processorversie van torch gebouwd, dus daar komt
+    er 'cpu' uit; met een cuda-build pakt hij de kaart vanzelf. Met
+    STEMKAST_APPARAAT of --device forceer je er een.
+    """
+    # Een expliciete keuze wordt niet ter discussie gesteld -- ook niet als torch
+    # ontbreekt. Pas als het 'auto' is, gaan we kijken wat deze machine kan.
+    keuze = (gevraagd or "").strip().lower()
+    if keuze in ("", "auto"):
+        keuze = (os.environ.get("STEMKAST_APPARAAT") or "auto").strip().lower()
+    if keuze not in ("", "auto"):
+        return keuze
+
+    try:
+        import torch
+    except Exception:  # pragma: no cover - kale installatie zonder torch
+        return "cpu"
+
+    try:
+        if torch.cuda.is_available():
+            return "cuda"
+        achterkant = getattr(torch.backends, "mps", None)
+        if achterkant is not None and achterkant.is_available():
+            return "mps"
+    except Exception:  # pragma: no cover - bouw zonder ondersteuning
+        pass
+    return "cpu"
+
+
+def apparaat_naam(apparaat: str) -> str:
+    """Hoe je het apparaat in een zin noemt."""
+    return {"cuda": "de grafische kaart (cuda)", "mps": "de grafische kaart (mps)",
+            "cpu": "de processor"}.get(apparaat, apparaat)
+
+
 _HUIDIGE_MOTOR = engines.STANDAARD_MOTOR
 
 
@@ -131,8 +193,8 @@ def scheid_demucs(args, status_pad: Path, duur: float) -> int:
     from demucs.pretrained import get_model
 
     modelnaam = engines.motor("demucs")["model"]
-    schrijf_status(status_pad, fase="laden", procent=2, duur=duur,
-                   melding=f"Model {modelnaam} laden…")
+    schrijf_status(status_pad, fase="laden", procent=2, duur=duur, apparaat=args.device,
+                   melding=f"Model {modelnaam} laden op {apparaat_naam(args.device)}…")
     model = get_model(modelnaam)
     model.eval()
     sr_model = int(model.samplerate)
@@ -152,12 +214,13 @@ def scheid_demucs(args, status_pad: Path, duur: float) -> int:
     golf = (golf - referentie.mean()) / (referentie.std() + 1e-8)
 
     totaal = int(golf.shape[-1])
+    seg_seconden = segment_seconden(model)
     laatste = {"procent": 4}
 
     def voortgang(d: dict) -> None:
-        if d.get("state"):
+        if not segment_klaar(d):
             return
-        einde = int(d.get("segment_offset", 0)) + int(model.segment * sr_model)
+        einde = int(d.get("segment_offset", 0)) + int(seg_seconden * sr_model)
         deel = min(1.0, einde / max(totaal, 1))
         procent = max(4, min(92, int(4 + 88 * deel)))
         if procent <= laatste["procent"]:
@@ -183,7 +246,8 @@ def scheid_demucs(args, status_pad: Path, duur: float) -> int:
     signalen = {naam: schatting[i] for i, naam in enumerate(model.sources)}
     uitvoer = _schrijf_stems(args.outdir, sr_model, signalen)
     schrijf_status(status_pad, fase="klaar", procent=100, duur=duur, melding="Klaar",
-                   seconden=round(time.time() - t0, 1), stems=uitvoer, samplerate=sr_model)
+                   seconden=round(time.time() - t0, 1), stems=uitvoer, samplerate=sr_model,
+                   apparaat=args.device)
     return 0
 
 
@@ -248,6 +312,7 @@ def scheid_deformer(args, status_pad: Path, duur: float) -> int:
         rest = f" · nog ± {duur_tekst(eta)}" if eta > 0 else ""
         schrijf_status(status_pad, fase="scheiden", procent=procent, duur=duur,
                        vensters=n_vensters, klaar=teller["klaar"], eta=eta,
+                       apparaat=args.device,
                        melding=f"Scheiden… {procent}%{rest}")
         return uit
 
@@ -268,7 +333,8 @@ def scheid_deformer(args, status_pad: Path, duur: float) -> int:
         {s["slot"]: resultaat[s["slot"]] for s in engines.stembanden("deformer")
          if s["slot"] in resultaat})
     schrijf_status(status_pad, fase="klaar", procent=100, duur=duur, melding="Klaar",
-                   seconden=round(time.time() - t0, 1), stems=uitvoer, samplerate=samplerate)
+                   seconden=round(time.time() - t0, 1), stems=uitvoer, samplerate=samplerate,
+                   apparaat=args.device)
     return 0
 
 
@@ -281,7 +347,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--engine", default=engines.STANDAARD_MOTOR)
     parser.add_argument("--overlap", type=float, default=0.25)
     parser.add_argument("--batch-size", type=int, default=1)
-    parser.add_argument("--device", default="cpu")
+    parser.add_argument("--device", default="auto",
+                        help="auto, cpu, cuda of mps (standaard: auto)")
     args = parser.parse_args(argv)
 
     _HUIDIGE_MOTOR = engines.motor(args.engine)["id"]
@@ -294,7 +361,11 @@ def main(argv: list[str] | None = None) -> int:
                        melding=f"Geen invoerbestand: {args.input or '(leeg)'}")
         return 2
     duur = lees_duur_seconden(args.input)
-    schrijf_status(status_pad, fase="laden", procent=1, duur=duur, melding="Starten…")
+    # Welk apparaat we gebruiken: de grafische kaart als die er is en torch hem
+    # kan gebruiken, anders de processor. Zie kies_apparaat().
+    args.device = kies_apparaat(args.device)
+    schrijf_status(status_pad, fase="laden", procent=1, duur=duur, apparaat=args.device,
+                   melding=f"Starten op {apparaat_naam(args.device)}…")
 
     if _HUIDIGE_MOTOR == "demucs":
         return scheid_demucs(args, status_pad, duur)

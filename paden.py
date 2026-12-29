@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -127,3 +128,49 @@ def werker_commando(script: str, argumenten: list[str]) -> list[str]:
 def werker_bestand(script: str) -> Path:
     """Waar het werkerscript staat (de bundel of de projectmap)."""
     return basis_map() / "worker" / script
+
+
+_KAART: str | None = None
+
+
+def grafische_kaart() -> str:
+    """Naam van de grafische kaart, of leeg als die er niet is.
+
+    Bewust buiten torch om: de processorversie van torch ziet een grafische kaart
+    niet, en dan zou de app 'geen' zeggen terwijl er wel een in de kast zit. We
+    vragen het het systeem zelf. Het antwoord wordt onthouden -- op Windows kost
+    dit een processtart van een paar tienden van een seconde.
+    """
+    global _KAART
+    if _KAART is not None:
+        return _KAART
+    _KAART = _vraag_kaart()
+    return _KAART
+
+
+def _vraag_kaart() -> str:
+    if os.name == "nt":
+        opdrachten = [
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+             "(Get-CimInstance Win32_VideoController | "
+             "Select-Object -ExpandProperty Name) -join '; '"],
+            ["wmic", "path", "win32_VideoController", "get", "name"],
+        ]
+    else:
+        opdrachten = [
+            ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
+            ["sh", "-c", "lspci 2>/dev/null | grep -Ei 'vga|3d' | cut -d: -f3-"],
+        ]
+    for opdracht in opdrachten:
+        try:
+            uit = subprocess.run(opdracht, capture_output=True, text=True, timeout=20)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if uit.returncode != 0:
+            continue
+        regels = [r.strip(" .") for r in (uit.stdout or "").replace("\r", "").splitlines()]
+        regels = [r for r in regels if r and r.lower() not in ("name",)]
+        if regels:
+            return "; ".join(dict.fromkeys(regels))
+    return ""
+

@@ -302,6 +302,7 @@
   Stemmenkast draait volledig op deze machine. Scheiden gebeurt met
   <a href="https://github.com/facebookresearch/demucs" target="_blank" rel="noopener">Demucs</a> (MIT) en/of
   <a href="https://github.com/facebookresearch/DeFormer" target="_blank" rel="noopener">DeFormer</a> (CC-BY-NC 4.0).
+  <span id="voet-apparaat"></span>
 </footer>
 
 <div class="meld" id="meld"></div>
@@ -324,7 +325,7 @@ const STEM_KLEUREN = {
 };
 
 const STAAT = { motoren: [], stems: [], jobs: [], actiefId: null, ingelogd: true,
-                wachtwoordVereist: false, gekozenMotor: "demucs" };
+                wachtwoordVereist: false, gekozenMotor: "demucs", grafischeKaart: "" };
 let MIX = null;
 let mixTimer = null;
 let nummerTimer = null;
@@ -357,6 +358,28 @@ function motor(id) {
 function motorNaam(id) {
   const m = motor(id);
   return m ? m.naam : (id || "—");
+}
+
+// Wat deze machine gebruikt om te rekenen. De waarheid komt uit de opdrachten
+// zelf (daar schrijft de werker zijn apparaat in), niet uit een aanname -- de
+// processorversie van torch ziet een grafische kaart namelijk niet.
+function apparaatTekst() {
+  const kaart = STAAT.grafischeKaart || "";
+  const gedaan = (STAAT.jobs || []).filter(j => j.apparaat);
+  const gebruikt = gedaan.length ? gedaan[0].apparaat : "";
+  if (gebruikt === "cuda" || gebruikt === "mps") {
+    return " Rekenen gebeurt op de grafische kaart (" + (kaart || gebruikt) + ").";
+  }
+  if (kaart) {
+    return " Er zit een grafische kaart in deze pc (" + kaart +
+      "), maar deze versie rekent op de processor.";
+  }
+  return " Geen grafische kaart gevonden: rekenen gebeurt op de processor.";
+}
+
+function toonApparaat() {
+  const vak = $("#voet-apparaat");
+  if (vak) vak.textContent = apparaatTekst();
 }
 
 function duurTekst(seconden) {
@@ -543,9 +566,11 @@ async function laadNummers() {
     STAAT.jobs = data.jobs || [];
   } catch (e) { meld(e.message, true); return; }
   tekenNummers();
+  toonApparaat();
 }
 function statusLabel(j) {
-  if (j.status === "klaar") return "Klaar · " + mmss(j.duur) + (j.seconden ? " · gescheiden in " + mmss(j.seconden) : "");
+  if (j.status === "klaar") return "Klaar · " + mmss(j.duur) + (j.seconden ? " · gescheiden in " + mmss(j.seconden) : "") +
+    (j.apparaat === "cuda" || j.apparaat === "mps" ? " op de grafische kaart" : "");
   if (j.status === "fout") return j.fout || "Mislukt";
   if (j.status === "bezig") return j.melding || "Bezig";
   if (j.status === "nieuw") return j.melding || "Inlezen…";
@@ -833,6 +858,7 @@ async function laadSessie() {
     STAAT.wachtwoordVereist = !!data.wachtwoordVereist;
     STAAT.ingelogd = !!data.ingelogd;
     STAAT.gekozenMotor = (STAAT.motoren.find(m => m.standaard) || STAAT.motoren[0] || {}).id || "demucs";
+    STAAT.grafischeKaart = data.grafischeKaart || "";
     $("#versie").textContent = "v" + data.versie;
   } catch (e) { meld("Kon de app niet laden", true); return; }
   tekenMotoren();
