@@ -359,6 +359,29 @@ function motorNaam(id) {
   return m ? m.naam : (id || "—");
 }
 
+function duurTekst(seconden) {
+  const s = Math.max(0, Math.round(seconden || 0));
+  if (s < 45) return s + " sec";
+  const m = Math.round(s / 60);
+  if (m < 60) return m + " min";
+  const u = Math.floor(m / 60), r = m % 60;
+  return r ? (u + " uur " + r + " min") : (u + " uur");
+}
+
+function klokOver(seconden) {
+  const d = new Date(Date.now() + Math.max(0, seconden || 0) * 1000);
+  return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+}
+
+// Hoeveel keer de lengte van het nummer deed deze motor er hier over? Dat is
+// eerlijker dan een getal uit een boekje: het komt uit wat deze machine al deed.
+function tempoVan(motorId) {
+  const rijen = (STAAT.jobs || []).filter(j => j.motor === motorId && j.status === "klaar"
+                                            && j.seconden > 5 && j.duur > 5);
+  if (!rijen.length) return 0;
+  return rijen.reduce((a, j) => a + j.seconden / j.duur, 0) / rijen.length;
+}
+
 // ---------- bundels downloaden ----------
 // De bundels worden meteen na het scheiden alvast gemaakt. Is hij er, dan
 // begint de download direct. Is hij er niet (bijvoorbeeld na het opruimen van
@@ -585,10 +608,32 @@ async function tekenMixer() {
   const j = data.job;
   if (j.status !== "klaar") {
     $("#mixer-kop").innerHTML = "";
+    const eta = Math.max(0, Math.round(j.eta || 0));
+    const tempoEigen = tempoVan(j.motor);
+    const verwacht = (eta > 0 || j.status !== "bezig") ? 0 : Math.round(tempoEigen * (j.duur || 0));
+    const rest = eta || verwacht;
+    let uitleg = "Het mengpaneel verschijnt zodra de scheiding klaar is.";
+    if (rest > 0) {
+      uitleg = "Nog ongeveer " + duurTekst(rest) +
+        (eta > 0 ? " · klaar rond " + klokOver(eta) : "") + ".";
+    }
+    // De zware motor verdient uitleg: twaalf stembanden op een processor zonder
+    // grafische kaart is uren werk, en dan is het goed om te weten dat het
+    // lichtere model hetzelfde nummer veel sneller doet.
+    if (j.motor !== "demucs" && rest > 1200) {
+      const snel = tempoVan("demucs");
+      uitleg += " " + motorNaam(j.motor) + " is de zware motor: twaalf stembanden in één keer " +
+        "vraagt veel van een processor zonder grafische kaart." +
+        (snel ? " Demucs deed een nummer van deze lengte hier in ongeveer " +
+                duurTekst(snel * (j.duur || 0)) + " (zes stembanden)." : "");
+    }
     $("#mixer-inhoud").innerHTML = '<div class="kaart"><h3>' + esc(j.titel) + '</h3>' +
-      '<div class="balk" style="margin-bottom:12px"><i style="width:' + j.procent + '%"></i></div>' +
+      '<div class="rij" style="align-items:center;gap:12px;margin-bottom:12px">' +
+        '<div class="balk" style="flex:1"><i style="width:' + j.procent + '%"></i></div>' +
+        '<b style="min-width:46px;text-align:right">' + j.procent + '%</b>' +
+      '</div>' +
       '<div class="status ' + j.status + '"><span class="punt"></span>' + esc(statusLabel(j)) + '</div>' +
-      '<div style="color:var(--dim);font-size:13px;margin-top:12px">Het mengpaneel verschijnt zodra de scheiding klaar is.</div></div>';
+      '<div style="color:var(--dim);font-size:13px;margin-top:12px">' + esc(uitleg) + '</div></div>';
     return;
   }
   stopMixer();

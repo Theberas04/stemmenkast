@@ -432,6 +432,44 @@ class BundelTests(unittest.TestCase):
         self.assertIn("1. Zang", brief)
 
 
+class VoortgangTests(unittest.TestCase):
+    """De resteertijd moet te lezen zijn -- daar keek de gebruiker naar."""
+
+    def test_duur_tekst(self) -> None:
+        import sys
+        sys.path.insert(0, str(HIER / "worker"))
+        import separate
+        self.assertEqual(separate.duur_tekst(30), "30 sec")
+        self.assertEqual(separate.duur_tekst(60), "1 min")
+        self.assertEqual(separate.duur_tekst(12 * 60), "12 min")
+        self.assertEqual(separate.duur_tekst(3600), "1 uur")
+        self.assertEqual(separate.duur_tekst(8 * 3600 + 35 * 60), "8 uur 35 min")
+        # en vooral niet meer het oude '514:39'
+        self.assertNotIn(":", separate.duur_tekst(514 * 60 + 39))
+
+    def test_eta_komt_bij_de_opdracht(self) -> None:
+        job_id = server.OPSLAG.voeg_toe("Bezig", "", "", "")
+        map_ = server.NUMMERS / str(job_id)
+        map_.mkdir(parents=True, exist_ok=True)
+        pad = map_ / "status.json"
+        pad.write_text(json.dumps({"fase": "scheiden", "procent": 12, "duur": 388,
+                                   "eta": 30879,
+                                   "melding": "Scheiden… 12% · nog ± 8 uur 35 min"}),
+                       encoding="utf-8")
+        server.Werknemer()._lees_status(job_id, pad)
+        job = server.OPSLAG.haal(job_id)
+        self.assertEqual(job["status"], "bezig")
+        self.assertEqual(int(job["eta"]), 30879)
+        self.assertIn("8 uur 35 min", job["melding"])
+
+    def test_pagina_toont_hoelang_het_nog_duurt(self) -> None:
+        pagina = (server.PUBLIC / "index.html").read_text(encoding="utf-8")
+        self.assertIn("function duurTekst", pagina)
+        self.assertIn("Nog ongeveer", pagina)
+        # het percentage hoort als getal naast de balk te staan
+        self.assertIn("'%</b>'", pagina)
+
+
 class AuthTests(unittest.TestCase):
     def setUp(self) -> None:
         self.oud = server.WACHTWOORD

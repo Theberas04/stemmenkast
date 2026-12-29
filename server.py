@@ -56,7 +56,7 @@ PUBLIC = BASIS / "public"
 sys.path.insert(0, str(BASIS / "worker"))
 import engines  # noqa: E402
 
-VERSIE = "1.6.0"
+VERSIE = "1.6.1"
 
 SLOTS: list[dict[str, str]] = engines.stembanden(engines.STANDAARD_MOTOR)
 SLOT_NAMEN = {s["slot"] for s in SLOTS}
@@ -107,6 +107,7 @@ class Opslag:
                     status TEXT NOT NULL DEFAULT 'wacht',
                     procent INTEGER NOT NULL DEFAULT 0,
                     melding TEXT NOT NULL DEFAULT 'In de wachtrij',
+                    eta REAL NOT NULL DEFAULT 0,
                     stems TEXT NOT NULL DEFAULT '[]',
                     fout TEXT NOT NULL DEFAULT '',
                     seconden REAL NOT NULL DEFAULT 0,
@@ -120,6 +121,7 @@ class Opslag:
                 """
             )
             self._kolom_erbij("jobs", "motor", "TEXT NOT NULL DEFAULT 'demucs'")
+            self._kolom_erbij("jobs", "eta", "REAL NOT NULL DEFAULT 0")
             self.db.commit()
 
     def _kolom_erbij(self, tabel: str, kolom: str, soort: str) -> None:
@@ -543,17 +545,18 @@ class Werknemer(threading.Thread):
         if fase == "klaar" or definitief:
             OPSLAG.werk_bij(job_id, status="klaar", procent=100,
                             melding="Klaar", stems=json.dumps(inhoud.get("stems", [])),
-                            duur=inhoud.get("duur", 0) or 0,
+                            duur=inhoud.get("duur", 0) or 0, eta=0,
                             seconden=inhoud.get("seconden", 0) or 0,
                             voltooid=nu())
         elif fase == "fout":
-            OPSLAG.werk_bij(job_id, status="fout", procent=0,
+            OPSLAG.werk_bij(job_id, status="fout", procent=0, eta=0,
                             melding=inhoud.get("melding", "Scheiding mislukt"),
                             fout=inhoud.get("melding", ""))
         else:
             OPSLAG.werk_bij(job_id, status="bezig",
                             procent=int(inhoud.get("procent", 0)),
                             melding=inhoud.get("melding", "Bezig"),
+                            eta=float(inhoud.get("eta", 0) or 0),
                             duur=inhoud.get("duur", 0) or 0)
 
 

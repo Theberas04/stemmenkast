@@ -73,6 +73,8 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--basis", default="http://127.0.0.1:8791")
     ap.add_argument("--uit", default="docs/img")
+    ap.add_argument("--nummer", type=int, default=1,
+                    help="welk nummer het mengpaneel opent (standaard 1)")
     args = ap.parse_args()
     uit = Path(args.uit)
     uit.mkdir(parents=True, exist_ok=True)
@@ -126,7 +128,7 @@ def _schiet(args, uit: Path, chrome_profiel: Path) -> int:
     b.schermafbeelding(str(uit / "02-nummers.png"))
     print("geschreven: 02-nummers.png")
 
-    b.js("openMixer(1)")
+    b.js("openMixer(" + str(args.nummer) + ")")
     b.wacht(2.5)
     b.js("document.querySelector('.kanalen') && document.querySelector('.kanalen').scrollIntoView({block:'start'}); window.scrollBy(0,-90)")
     b.wacht(1.0)
@@ -154,7 +156,7 @@ def _schiet(args, uit: Path, chrome_profiel: Path) -> int:
     b.schermafbeelding(str(uit / "05-nummers-telefoon.png"))
     print("geschreven: 05-nummers-telefoon.png")
 
-    b.js("openMixer(1)")
+    b.js("openMixer(" + str(args.nummer) + ")")
     b.wacht(2.5)
     b.js("document.querySelector('.kanalen').scrollIntoView({block:'start'}); window.scrollBy(0,-150)")
     b.wacht(0.8)

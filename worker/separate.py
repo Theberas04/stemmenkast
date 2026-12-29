@@ -99,6 +99,24 @@ def _schrijf_stems(outdir: Path, samplerate: int, signalen: dict) -> list[dict]:
     return engines.op_volgorde(uitvoer)
 
 
+def duur_tekst(seconden: float) -> str:
+    """Leesbare resteertijd: '8 uur 35 min', '12 min', '45 sec'.
+
+    Niet '514:39' -- dat leest niemand, en het is precies het getal waar iemand
+    naar staat te kijken als hij wil weten of hij nog moet wachten of niet.
+    """
+    seconden = max(0, int(seconden))
+    if seconden < 45:
+        return f"{seconden} sec"
+    minuten = int(round(seconden / 60))
+    if minuten < 60:
+        return f"{minuten} min"
+    uren, minuten = divmod(minuten, 60)
+    if minuten == 0:
+        return f"{uren} uur"
+    return f"{uren} uur {minuten} min"
+
+
 _HUIDIGE_MOTOR = engines.STANDAARD_MOTOR
 
 
@@ -140,12 +158,16 @@ def scheid_demucs(args, status_pad: Path, duur: float) -> int:
         if d.get("state"):
             return
         einde = int(d.get("segment_offset", 0)) + int(model.segment * sr_model)
-        procent = max(4, min(92, int(4 + 88 * einde / max(totaal, 1))))
+        deel = min(1.0, einde / max(totaal, 1))
+        procent = max(4, min(92, int(4 + 88 * deel)))
         if procent <= laatste["procent"]:
             return
         laatste["procent"] = procent
-        schrijf_status(status_pad, fase="scheiden", procent=procent, duur=duur,
-                       melding=f"Scheiden… {procent}%")
+        verstreken = time.time() - t0
+        eta = int(verstreken * (1 - deel) / deel) if deel > 0 and verstreken > 2 else 0
+        rest = f" · nog ± {duur_tekst(eta)}" if eta > 0 else ""
+        schrijf_status(status_pad, fase="scheiden", procent=procent, duur=duur, eta=eta,
+                       melding=f"Scheiden… {procent}%{rest}")
 
     t0 = time.time()
     with torch.no_grad():
@@ -219,15 +241,14 @@ def scheid_deformer(args, status_pad: Path, duur: float) -> int:
         uit = originele_forward(chunks)
         teller["klaar"] += 1
         procent = min(90, int(5 + 85 * teller["klaar"] / max(n_vensters, 1)))
-        rest = ""
+        eta = 0
         if teller["klaar"] >= 1:
             per_venster = (time.time() - t0) / teller["klaar"]
-            seconden = int(per_venster * max(n_vensters - teller["klaar"], 0))
-            if seconden > 0:
-                rest = f" · nog ±{seconden // 60}:{seconden % 60:02d}"
+            eta = int(per_venster * max(n_vensters - teller["klaar"], 0))
+        rest = f" · nog ± {duur_tekst(eta)}" if eta > 0 else ""
         schrijf_status(status_pad, fase="scheiden", procent=procent, duur=duur,
-                       vensters=n_vensters, klaar=teller["klaar"],
-                       melding=f"Scheiden… venster {teller['klaar']}/{n_vensters}{rest}")
+                       vensters=n_vensters, klaar=teller["klaar"], eta=eta,
+                       melding=f"Scheiden… {procent}%{rest}")
         return uit
 
     model.forward = met_voortgang  # type: ignore[assignment]
