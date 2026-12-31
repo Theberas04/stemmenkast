@@ -40,6 +40,19 @@ def basis_map() -> Path:
     return Path(__file__).resolve().parent
 
 
+def bundel_map() -> Path:
+    """De map waarin de app is uitgepakt -- waar ``Stemmenkast.exe`` staat.
+
+    In een PyInstaller-bundel is dat niet dezelfde map als ``basis_map()``: die
+    wijst naar ``_internal``. De ZIP van de kaart-bibliotheken laat zijn paden
+    vanaf de uitgepakte map lopen (``_internal/torch/lib/...``), dus het uitpakken
+    moet vanaf hier gebeuren en niet vanaf ``_MEIPASS``.
+    """
+    if is_bevroren():
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent
+
+
 def data_map() -> Path:
     """Schrijfbare map voor nummers, database en modellen."""
     if not is_bevroren():

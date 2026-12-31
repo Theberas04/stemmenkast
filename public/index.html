@@ -298,6 +298,8 @@
   </section>
 </main>
 
+<div id="kaart-vak" hidden></div>
+
 <footer>
   Stemmenkast draait volledig op deze machine. Scheiden gebeurt met
   <a href="https://github.com/facebookresearch/demucs" target="_blank" rel="noopener">Demucs</a> (MIT) en/of
@@ -326,7 +328,7 @@ const STEM_KLEUREN = {
 
 const STAAT = { motoren: [], stems: [], jobs: [], actiefId: null, ingelogd: true,
                 wachtwoordVereist: false, gekozenMotor: "demucs", grafischeKaart: "",
-                proef: {} };
+                proef: {}, kaart: {}, kaartWasBezig: false };
 let MIX = null;
 let mixTimer = null;
 let nummerTimer = null;
@@ -397,6 +399,13 @@ function apparaatTekst() {
       "deze CUDA-versie. Er wordt nu op de processor gerekend — werk je " +
       "stuurprogramma bij via nvidia.com/drivers.";
   }
+  // De bibliotheken voor de kaart zitten niet in deze download (zie toonKaart
+  // verderop). Dan is 'deze versie kan CUDA' waar maar niet bruikbaar, en dat is
+  // iets anders dan een stuurprogramma dat te oud is.
+  if ((STAAT.kaart || {}).nodig && !(STAAT.kaart || {}).bezig) {
+    return " Deze versie kan je grafische kaart gebruiken, maar de bibliotheken ervoor zijn " +
+      "nog niet opgehaald. Hieronder kun je ze ophalen; tot die tijd rekent de app op de processor.";
+  }
   if (gebruikt === "mps") {
     return " Rekenen gebeurt op de grafische kaart" + (naam ? " (" + naam + ")" : "") + ".";
   }
@@ -410,6 +419,66 @@ function apparaatTekst() {
 function toonApparaat() {
   const vak = $("#voet-apparaat");
   if (vak) vak.textContent = apparaatTekst();
+}
+
+// ---------- de kaart-bibliotheken ----------
+// Deze download is de processor-versie (221 MB). De CUDA-bibliotheken van NVIDIA
+// zijn samen 1,75 GB en zitten er bewust niet in: die haalt de app op wanneer je
+// je grafische kaart wil gebruiken. Hier staat de kaart die dat regelt, met de
+// knop, de voortgang en de reden als het mislukt -- want een download van
+// anderhalve gigabyte hoort niet stil te gebeuren.
+function toonKaart() {
+  const vak = $("#kaart-vak");
+  if (!vak) return;
+  const k = STAAT.kaart || {};
+  if (!k.van_toepassing || (!k.nodig && !k.bezig)) {
+    vak.hidden = true;
+    vak.innerHTML = "";
+    if (STAAT.kaartWasBezig) {
+      // Klaar: de apparaat-regel ('deze versie rekent op de processor') is nu
+      // achterhaald, want de werker meldt het opnieuw.
+      STAAT.kaartWasBezig = false;
+      laadSessie().then(() => volgProef());
+    }
+    return;
+  }
+  const gb = ((k.grootte || 0) / 1e9).toFixed(1);
+  const uitgepakt = ((k.uitgepakt || 0) / 1e9).toFixed(1);
+  vak.hidden = false;
+  if (k.bezig) {
+    STAAT.kaartWasBezig = true;
+    const pct = Number(k.procent || 0);
+    vak.innerHTML = '<div class="hint"><div><b>' + esc(k.melding || "Bezig…") + '</b>' +
+      '<div class="meter" style="margin-top:8px"><i style="width:' + pct + '%"></i></div>' +
+      '<div style="margin-top:4px;font-size:12px;color:var(--dim)">' + pct.toFixed(0) +
+      '% van ' + gb + ' GB — laat dit venster openstaan.</div></div></div>';
+    setTimeout(toonKaart, 1500);
+    return;
+  }
+  vak.innerHTML = '<div class="hint"><div><b>Je grafische kaart is er, de bibliotheken nog niet</b>' +
+    '<div>Deze download is de processor-versie (221 MB) en rekent overal. Voor je kaart zijn de ' +
+    'CUDA-bibliotheken van NVIDIA nodig: ' + gb + ' GB downloaden, ' + uitgepakt + ' GB op schijf. ' +
+    'Zonder die bestanden werkt de app ook — alleen langzamer.</div>' +
+    (k.fout ? '<div style="color:var(--rood);margin-top:4px">' + esc(k.fout) + '</div>' : '') +
+    '<div style="margin-top:10px"><button id="kaart-knop" type="button">Kaart-bibliotheken ophalen (' +
+    gb + ' GB)</button></div></div></div>';
+  const knop = $("#kaart-knop");
+  if (knop) knop.onclick = haalKaart;
+}
+
+async function haalKaart() {
+  const knop = $("#kaart-knop");
+  if (knop) {
+    knop.disabled = true;
+    knop.textContent = "Bezig…";
+  }
+  try {
+    STAAT.kaart = (await api("/api/kaart/haal", { method: "POST" })) || {};
+    meld("Ophalen gestart — dit kan even duren");
+  } catch (fout) {
+    meld(fout.message || "Ophalen kon niet starten", true);
+  }
+  toonKaart();
 }
 
 function duurTekst(seconden) {
@@ -904,10 +973,12 @@ async function laadSessie() {
     STAAT.gekozenMotor = (STAAT.motoren.find(m => m.standaard) || STAAT.motoren[0] || {}).id || "demucs";
     STAAT.grafischeKaart = data.grafischeKaart || "";
     STAAT.proef = data.proef || {};
+    STAAT.kaart = data.kaart || {};
     $("#versie").textContent = "v" + data.versie;
   } catch (e) { meld("Kon de app niet laden", true); return; }
   tekenMotoren();
   werkBeheerBij();
+  toonKaart();
 }
 function werkBeheerBij() {
   const knop = $("#beheer-knop");

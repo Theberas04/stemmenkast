@@ -55,8 +55,9 @@ PUBLIC = BASIS / "public"
 
 sys.path.insert(0, str(BASIS / "worker"))
 import engines  # noqa: E402
+import kaart  # noqa: E402
 
-VERSIE = "1.8.0"
+VERSIE = "1.9.0"
 
 SLOTS: list[dict[str, str]] = engines.stembanden(engines.STANDAARD_MOTOR)
 SLOT_NAMEN = {s["slot"] for s in SLOTS}
@@ -662,6 +663,7 @@ class Afhandelaar(BaseHTTPRequestHandler):
                 "volgorde": engines.VOLGORDE,
                 "grafischeKaart": paden.grafische_kaart(),
                 "proef": dict(PROEF),
+                "kaart": kaart_stand(),
                 "versie": VERSIE,
                 "wachtwoordVereist": bool(WACHTWOORD),
                 "ingelogd": self._ingelogd(),
@@ -669,6 +671,9 @@ class Afhandelaar(BaseHTTPRequestHandler):
             return
         if pad == "/api/sessie":
             self._json({"wachtwoordVereist": bool(WACHTWOORD), "ingelogd": self._ingelogd()})
+            return
+        if pad == "/api/kaart":
+            self._json(kaart_stand())
             return
         if pad == "/api/jobs":
             self._json({"jobs": OPSLAG.lijst()})
@@ -729,6 +734,12 @@ class Afhandelaar(BaseHTTPRequestHandler):
             if not self._eist_inlog():
                 return
             self._upload()
+            return
+        if pad == "/api/kaart/haal":
+            if not self._eist_inlog():
+                return
+            start_kaart_halen()
+            self._json(kaart_stand())
             return
         m = re.fullmatch(r"/api/jobs/(\d+)/bundel/(meerkanaals|tracks|kanalen)/maak", pad)
         if m:
@@ -1103,6 +1114,90 @@ def onderzoek_apparaat() -> None:
 def start_onderzoek() -> None:
     """Laat het onderzoek op de achtergrond lopen; de pagina wacht er niet op."""
     threading.Thread(target=onderzoek_apparaat, name="apparaat", daemon=True).start()
+
+
+# ---------------------------------------------------------------------------
+# De kaart-bibliotheken: wat er nog bij moet
+# ---------------------------------------------------------------------------
+# De Windows-bundel die je downloadt is de processor-versie (221 MB). De
+# CUDA-bibliotheken van NVIDIA zijn samen 1,75 GB en zitten daar bewust niet in:
+# die komen er pas bij als je je grafische kaart wil gebruiken. worker/kaart.py
+# doet het ophalen en narekenen; hier staat alleen de stand en het starten.
+#
+# De stand is goedkoop (alleen groottes vergelijken) maar niet gratis: hij wordt
+# bij elke verversing van de pagina gevraagd, dus we bewaren hem even.
+KAART: dict = {}
+KAART_SLOT = threading.Lock()
+KAART_LEEFTIJD = 5.0
+
+
+def kaart_stand() -> dict:
+    """Wat de pagina moet weten over de kaart-bibliotheken."""
+    with KAART_SLOT:
+        bewaard = dict(KAART)
+    if bewaard.get("bezig"):
+        return bewaard
+    if bewaard and (time.time() - float(bewaard.get("gemeten") or 0)) < KAART_LEEFTIJD:
+        return bewaard
+    try:
+        stand = kaart.stand(paden.bundel_map())
+    except Exception as als_fout:  # noqa: BLE001 - de pagina mag hier nooit op stuklopen
+        stand = {"van_toepassing": False, "fout": f"{type(als_fout).__name__}: {als_fout}"}
+    stand["gemeten"] = time.time()
+    with KAART_SLOT:
+        KAART.clear()
+        KAART.update(stand)
+    return stand
+
+
+def _kaart_melding(fase: str, gedaan: int, totaal: int) -> None:
+    """Voortgang van het ophalen naar de pagina."""
+    teksten = {
+        "downloaden": "Kaart-bibliotheken downloaden…",
+        "controleren": "Controleren of alles klopt…",
+        "plaatsen": "Op hun plek zetten…",
+    }
+    with KAART_SLOT:
+        KAART["bezig"] = True
+        KAART["fase"] = fase
+        KAART["melding"] = teksten.get(fase, fase)
+        if totaal:
+            KAART["procent"] = round(100 * gedaan / totaal, 1)
+            KAART["gedaan"] = int(gedaan)
+            KAART["totaal"] = int(totaal)
+        KAART["gemeten"] = time.time()
+
+
+def kaart_haal() -> None:
+    """Haal de kaart-bibliotheken op (dit draait in een eigen draad)."""
+    _kaart_melding("downloaden", 0, 0)
+    try:
+        einde = kaart.haal(paden.bundel_map(), voortgang=_kaart_melding)
+    except Exception as als_fout:  # noqa: BLE001 - de gebruiker moet de reden zien
+        with KAART_SLOT:
+            KAART.clear()
+            KAART.update({"van_toepassing": True, "nodig": True, "bezig": False,
+                          "fout": f"{type(als_fout).__name__}: {als_fout}",
+                          "gemeten": time.time()})
+        return
+    with KAART_SLOT:
+        KAART.clear()
+        KAART.update(einde)
+        KAART.update({"bezig": False, "melding": "Kaart-bibliotheken staan er.",
+                      "procent": 100.0, "gemeten": time.time()})
+    # De apparaat-regel is nu achterhaald: die zei 'deze bouw rekent op de
+    # processor'. Opnieuw vragen, want er is iets veranderd.
+    start_onderzoek()
+
+
+def start_kaart_halen() -> None:
+    with KAART_SLOT:
+        if KAART.get("bezig"):
+            return
+        KAART["bezig"] = True
+        KAART["melding"] = "Kaart-bibliotheken downloaden…"
+        KAART["procent"] = 0.0
+    threading.Thread(target=kaart_haal, name="kaart", daemon=True).start()
 
 
 def main() -> int:

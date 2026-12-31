@@ -4,16 +4,17 @@ on:
   workflow_dispatch:
     inputs:
       variant:
-        description: "cpu = processor (kleiner), cuda = met grafische kaart (NVIDIA)"
+        description: "release = app + kaart-deel bouwen en splitsen; cpu/cuda = alleen die bundel controleren"
         required: true
-        default: cpu
+        default: release
         type: choice
         options:
+          - release
           - cpu
           - cuda
 
 permissions:
-  # de build zet zijn ZIP als release-asset neer; dat overleeft het quotum van
+  # de build zet zijn ZIP's als release-assets neer; dat overleeft het quotum van
   # de artifactopslag (dat maar eens per 6-12 uur wordt herrekend)
   contents: write
 
@@ -23,10 +24,23 @@ concurrency:
   group: windows-build-${{ github.ref }}-${{ inputs.variant }}
   cancel-in-progress: true
 
+# De Windows-app komt in twee delen naar buiten:
+#
+#   Stemmenkast-Windows.zip        de app, 221 MB, rekent op de processor
+#   Stemmenkast-Kaart-Deel2.zip    wat de grafische kaart toevoegt, 1,75 GB
+#
+# De gebruiker downloadt alleen deel 1; wil hij zijn kaart gebruiken, dan haalt
+# de app deel 2 zelf op (worker/kaart.py). Dat kan alleen omdat deel 1 de
+# *processor*-bundel is: torch_cuda.dll heeft geen uitgestelde imports, dus een
+# kaart-bundel zonder die bibliotheken kan niet eens `import torch` doen.
+#
+# Daarom bouwt deze workflow twee bundels, in twee eigen venvs (de twee
+# torch-varianten kunnen niet in één omgeving staan), en bewijst
+# scripts/splits-kaart.py dat deel 1 plus deel 2 exact de kaart-bundel is.
 jobs:
   build:
     runs-on: windows-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - name: Check out source
         uses: actions/checkout@v7
@@ -58,124 +72,165 @@ jobs:
           python -m unittest discover -s test -v
           python -m compileall -q server.py paden.py worker windows scripts
 
-      - name: Build Windows app
-        shell: pwsh
-        run: |
-          cmd /c windows\build_windows.bat ${{ inputs.variant }}
-          if ($LASTEXITCODE -ne 0) { throw "Windows build failed with exit code $LASTEXITCODE" }
-
-      - name: Self-test the packaged app
+      - name: Build the bundled apps
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $exe = Join-Path $env:GITHUB_WORKSPACE "dist\Stemmenkast\Stemmenkast.exe"
-          if (!(Test-Path $exe)) { throw "Build did not produce Stemmenkast.exe" }
-          $report = Join-Path $env:GITHUB_WORKSPACE "selftest-report.json"
-
-          # Start through ProcessStartInfo, not Start-Process: -PassThru never
-          # returns for a windowed PyInstaller exe and stalls the whole job.
-          $info = New-Object System.Diagnostics.ProcessStartInfo
-          $info.FileName = $exe
-          $info.Arguments = "--selftest `"$report`""
-          $info.WorkingDirectory = Split-Path $exe
-          $info.UseShellExecute = $false
-          $info.RedirectStandardOutput = $true
-          $info.RedirectStandardError = $true
-          $proc = New-Object System.Diagnostics.Process
-          $proc.StartInfo = $info
-          [void]$proc.Start()
-          $stdout = $proc.StandardOutput.ReadToEndAsync()
-          $stderr = $proc.StandardError.ReadToEndAsync()
-          Write-Host "$(Get-Date -Format o) started the packaged app (pid $($proc.Id)), waiting up to 420s"
-          $deadline = (Get-Date).AddSeconds(420)
-          while (-not $proc.HasExited -and (Get-Date) -lt $deadline) {
-            Start-Sleep -Milliseconds 500
+          $variant = "${{ inputs.variant }}"
+          # Per bundel een eigen venv: de processor-torch en de kaart-torch
+          # kunnen niet naast elkaar in één omgeving staan, want de een vervangt
+          # de ander. Elke venv gaat meteen weg als zijn bundel klaar is -- de
+          # bouwstraat heeft beperkte schijf en de bundels zijn samen al 3,4 GB.
+          if ($variant -eq 'release' -or $variant -eq 'cpu') {
+            python -m venv .venv-cpu
+            $env:PYTHON = "$PWD\.venv-cpu\Scripts\python.exe"
+            cmd /c windows\build_windows.bat cpu dist-cpu
+            if ($LASTEXITCODE -ne 0) { throw "de processorbundel bouwde niet (exit $LASTEXITCODE)" }
+            Remove-Item -Recurse -Force .venv-cpu
           }
-          $timedOut = -not $proc.HasExited
-          if ($timedOut) {
-            taskkill /PID $proc.Id /T /F | Out-Null
-            Start-Sleep -Seconds 2
-          }
-          foreach ($text in @($stdout.Result, $stderr.Result)) {
-            if ($text) { Write-Host $text }
-          }
-          if (!(Test-Path $report)) {
-            throw "The packaged app wrote no selftest report (timed out: $timedOut)"
-          }
-          # Write-Host, not a bare Get-Content: a bare Get-Content becomes part of
-          # the surrounding script's output and the report silently disappears.
-          Write-Host (Get-Content $report -Raw)
-          $uit = Get-Content $report -Raw | ConvertFrom-Json
-          if ($timedOut) { throw "The packaged app did not finish its selftest within seven minutes." }
-          Write-Host "steps: $($uit.stappen -join ' -> ')"
-          Write-Host "versies: $($uit.versies | ConvertTo-Json -Compress)"
-          # Waarmee de app zijn venster opent: het eigen venster (WebView2) of de
-          # terugval op Edge/Chrome als app-venster.
-          Write-Host "venster: webview2-runtime=$($uit.webview2_runtime) pywebview=$($uit.webview)"
-          Write-Host "browsers: $($uit.browsers -join ', ')"
-          if (-not $uit.ok) {
-            $fouten = ($uit.fouten | ConvertTo-Json -Compress)
-            throw "The packaged app failed its selftest: $fouten"
-          }
-          foreach ($stap in @('paden', 'ffmpeg', 'server', 'werker', 'stack', 'klaar')) {
-            if ($uit.stappen -notcontains $stap) { throw "The selftest never reached '$stap'." }
-          }
-          if (-not $uit.versies.torch -or -not $uit.versies.demucs -or -not $uit.versies.deformer) {
-            throw "The bundled app could not import torch, demucs and deformer."
-          }
-          # Een cuda-bouw herkent zich aan torch.version.cuda. Op de bouwstraat
-          # staat geen grafische kaart, dus cuda_beschikbaar mag False zijn --
-          # daar gaat het niet om; het gaat erom of deze bouw het zou kunnen.
-          if ("${{ inputs.variant }}" -eq "cuda") {
-            if (-not $uit.versies.cuda) {
-              throw "Dit hoort een CUDA-bouw te zijn, maar torch.version.cuda is leeg."
-            }
-            Write-Host "CUDA-versie in de bundel: $($uit.versies.cuda)"
-            Write-Host "architecturen: $($uit.versies.arch)"
-            # Tom heeft een RTX 5070 (Blackwell, sm_120). Zonder die architectuur
-            # start de app wel maar klapt hij op de kaart met 'no kernel image is
-            # available for execution on the device' -- dus dit is een harde eis.
-            if ($uit.versies.arch -notmatch "sm_120") {
-              throw "Deze bouw mist sm_120 (RTX 50-serie); architecturen: $($uit.versies.arch)"
-            }
-          } else {
-            if ($uit.versies.cuda) {
-              throw "Dit hoort de processorbouw te zijn, maar torch meldt CUDA $($uit.versies.cuda)."
-            }
+          if ($variant -eq 'release' -or $variant -eq 'cuda') {
+            python -m venv .venv-cuda
+            $env:PYTHON = "$PWD\.venv-cuda\Scripts\python.exe"
+            cmd /c windows\build_windows.bat cuda dist-cuda
+            if ($LASTEXITCODE -ne 0) { throw "de kaartbundel bouwde niet (exit $LASTEXITCODE)" }
+            Remove-Item -Recurse -Force .venv-cuda
           }
 
-      - name: Prove a real separation in the packaged app
+      - name: Self-test the packaged apps
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $variant = "${{ inputs.variant }}"
+          $bundels = @()
+          if ($variant -eq 'release' -or $variant -eq 'cpu') { $bundels += @{ map = 'dist-cpu'; cuda = $false } }
+          if ($variant -eq 'release' -or $variant -eq 'cuda') { $bundels += @{ map = 'dist-cuda'; cuda = $true } }
+
+          foreach ($bundel in $bundels) {
+            Write-Host "=== zelftest van $($bundel.map) ==="
+            $exe = Join-Path $env:GITHUB_WORKSPACE "$($bundel.map)\Stemmenkast\Stemmenkast.exe"
+            if (!(Test-Path $exe)) { throw "Build did not produce Stemmenkast.exe in $($bundel.map)" }
+            $report = Join-Path $env:GITHUB_WORKSPACE "selftest-$($bundel.map).json"
+            Remove-Item $report -Force -ErrorAction SilentlyContinue
+
+            # Start through ProcessStartInfo, not Start-Process: -PassThru never
+            # returns for a windowed PyInstaller exe and stalls the whole job.
+            $info = New-Object System.Diagnostics.ProcessStartInfo
+            $info.FileName = $exe
+            $info.Arguments = "--selftest `"$report`""
+            $info.WorkingDirectory = Split-Path $exe
+            $info.UseShellExecute = $false
+            $info.RedirectStandardOutput = $true
+            $info.RedirectStandardError = $true
+            $proc = New-Object System.Diagnostics.Process
+            $proc.StartInfo = $info
+            [void]$proc.Start()
+            $stdout = $proc.StandardOutput.ReadToEndAsync()
+            $stderr = $proc.StandardError.ReadToEndAsync()
+            Write-Host "$(Get-Date -Format o) app gestart (pid $($proc.Id)), maximaal 420s wachten"
+            $deadline = (Get-Date).AddSeconds(420)
+            while (-not $proc.HasExited -and (Get-Date) -lt $deadline) {
+              Start-Sleep -Milliseconds 500
+            }
+            $timedOut = -not $proc.HasExited
+            if ($timedOut) {
+              taskkill /PID $proc.Id /T /F | Out-Null
+              Start-Sleep -Seconds 2
+            }
+            foreach ($text in @($stdout.Result, $stderr.Result)) {
+              if ($text) { Write-Host $text }
+            }
+            if (!(Test-Path $report)) {
+              throw "The packaged app wrote no selftest report (timed out: $timedOut)"
+            }
+            # Write-Host, not a bare Get-Content: a bare Get-Content becomes part of
+            # the surrounding script's output and the report silently disappears.
+            Write-Host (Get-Content $report -Raw)
+            $uit = Get-Content $report -Raw | ConvertFrom-Json
+            if ($timedOut) { throw "De app maakte zijn zelftest niet af binnen zeven minuten." }
+            Write-Host "steps: $($uit.stappen -join ' -> ')"
+            Write-Host "versies: $($uit.versies | ConvertTo-Json -Compress)"
+            # Waarmee de app zijn venster opent: het eigen venster (WebView2) of de
+            # terugval op Edge/Chrome als app-venster.
+            Write-Host "venster: webview2-runtime=$($uit.webview2_runtime) pywebview=$($uit.webview)"
+            Write-Host "browsers: $($uit.browsers -join ', ')"
+            if (-not $uit.ok) {
+              $fouten = ($uit.fouten | ConvertTo-Json -Compress)
+              throw "The packaged app failed its selftest: $fouten"
+            }
+            foreach ($stap in @('paden', 'ffmpeg', 'server', 'werker', 'stack', 'klaar')) {
+              if ($uit.stappen -notcontains $stap) { throw "The selftest never reached '$stap'." }
+            }
+            if (-not $uit.versies.torch -or -not $uit.versies.demucs -or -not $uit.versies.deformer) {
+              throw "The bundled app could not import torch, demucs and deformer."
+            }
+            # Een kaart-bouw herkent zich aan torch.version.cuda. Op de bouwstraat
+            # staat geen grafische kaart, dus cuda_beschikbaar mag False zijn --
+            # daar gaat het niet om; het gaat erom of deze bouw het zou kunnen.
+            if ($bundel.cuda) {
+              if (-not $uit.versies.cuda) {
+                throw "Dit hoort een CUDA-bouw te zijn, maar torch.version.cuda is leeg."
+              }
+              Write-Host "CUDA-versie in de bundel: $($uit.versies.cuda)"
+              Write-Host "architecturen: $($uit.versies.arch)"
+              # Tom heeft een RTX 5070 (Blackwell, sm_120). Zonder die architectuur
+              # start de app wel maar klapt hij op de kaart met 'no kernel image is
+              # available for execution on the device' -- dus dit is een harde eis.
+              if ($uit.versies.arch -notmatch "sm_120") {
+                throw "Deze bouw mist sm_120 (RTX 50-serie); architecturen: $($uit.versies.arch)"
+              }
+            } else {
+              if ($uit.versies.cuda) {
+                throw "Dit hoort de processorbouw te zijn, maar torch meldt CUDA $($uit.versies.cuda)."
+              }
+            }
+          }
+
+      - name: Prove a real separation in the packaged apps
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $exe = Join-Path $env:GITHUB_WORKSPACE "dist\Stemmenkast\Stemmenkast.exe"
-          # vaste poort, zodat het proefscript weet waar het moet zijn
-          $env:STEMKAST_POORT = "8972"
-          $env:STEMKAST_OPEN_BROWSER = "0"
-          $info = New-Object System.Diagnostics.ProcessStartInfo
-          $info.FileName = $exe
-          $info.WorkingDirectory = Split-Path $exe
-          $info.UseShellExecute = $false
-          $proc = New-Object System.Diagnostics.Process
-          $proc.StartInfo = $info
-          [void]$proc.Start()
-          Write-Host "$(Get-Date -Format o) app gestart (pid $($proc.Id)); nu een echt nummer erdoor"
-          try {
-            # Dit is de zwaarste proef: een audiobestand door de motor, in een
-            # eigen werkerproces van de gebundelde app, met de stembanden op
-            # schijf. Demucs haalt zijn model hier voor het eerst op (~320 MB).
-            python scripts\proef-scheiding.py --basis "http://127.0.0.1:8972" --motor demucs --duur 8 --wacht 1200
-            if ($LASTEXITCODE -ne 0) { throw "De gebundelde app kon een nummer niet scheiden (exit $LASTEXITCODE)." }
-          } finally {
-            taskkill /PID $proc.Id /T /F | Out-Null
+          $variant = "${{ inputs.variant }}"
+          $bundels = @()
+          if ($variant -eq 'release' -or $variant -eq 'cpu') { $bundels += 'dist-cpu' }
+          if ($variant -eq 'release' -or $variant -eq 'cuda') { $bundels += 'dist-cuda' }
+
+          $poort = 8972
+          foreach ($map in $bundels) {
+            Write-Host "=== echte scheiding in $map ==="
+            $exe = Join-Path $env:GITHUB_WORKSPACE "$map\Stemmenkast\Stemmenkast.exe"
+            # vaste poort, zodat het proefscript weet waar het moet zijn
+            $env:STEMKAST_POORT = "$poort"
+            $env:STEMKAST_OPEN_BROWSER = "0"
+            $env:STEMKAST_APP_VENSTER = "0"
+            $info = New-Object System.Diagnostics.ProcessStartInfo
+            $info.FileName = $exe
+            $info.WorkingDirectory = Split-Path $exe
+            $info.UseShellExecute = $false
+            $proc = New-Object System.Diagnostics.Process
+            $proc.StartInfo = $info
+            [void]$proc.Start()
+            Write-Host "$(Get-Date -Format o) app gestart (pid $($proc.Id)); nu een echt nummer erdoor"
+            try {
+              # Dit is de zwaarste proef: een audiobestand door de motor, in een
+              # eigen werkerproces van de gebundelde app, met de stembanden op
+              # schijf. Demucs haalt zijn model hier voor het eerst op (~320 MB).
+              python scripts\proef-scheiding.py --basis "http://127.0.0.1:$poort" --motor demucs --duur 8 --wacht 1200
+              if ($LASTEXITCODE -ne 0) { throw "De gebundelde app in $map kon een nummer niet scheiden (exit $LASTEXITCODE)." }
+            } finally {
+              taskkill /PID $proc.Id /T /F | Out-Null
+            }
+            $poort++
           }
 
       - name: Screenshot of the launcher window
         shell: pwsh
         continue-on-error: true
         run: |
-          pwsh -NoProfile -File windows\maak-vensteropname.ps1 -Exe "dist\Stemmenkast\Stemmenkast.exe" -Uit "venster.png"
+          # De app die de gebruiker krijgt is de processor-bundel; als die er niet
+          # is (variant cuda), doen we de kaart-bundel -- het venster is hetzelfde.
+          $map = if (Test-Path "dist-cpu\Stemmenkast\Stemmenkast.exe") { "dist-cpu" } else { "dist-cuda" }
+          pwsh -NoProfile -File windows\maak-vensteropname.ps1 -Exe "$map\Stemmenkast\Stemmenkast.exe" -Uit "venster.png"
 
       - name: Upload screenshot
         uses: actions/upload-artifact@v7
@@ -186,63 +241,39 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-      - name: Package and verify distribution
+      - name: Split the app and the map libraries
+        if: inputs.variant == 'release'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $soort = "${{ inputs.variant }}"
-          if ($soort -eq "cuda") {
-            # Eén bestand is het prettigst, en met CUDA 13 past het: de hele
-            # bundel is ongeveer 1,94 GB en GitHub staat 2 GB toe. Past het niet
-            # meer (bij een volgende CUDA-versie bijvoorbeeld), dan zegt
-            # maak-zip.py dat met code 3 en splitsen we hem in twee delen --
-            # de CUDA-bibliotheken van NVIDIA staan namelijk allemaal in de keten
-            # van libtorch_cuda, dus weglaten kan niet.
-            python scripts\maak-zip.py "dist\Stemmenkast" "Stemmenkast-Windows-GPU.zip" app
-            if ($LASTEXITCODE -eq 3) {
-              Write-Host "Te groot voor een release-asset: ik splits hem in twee delen."
-              Remove-Item "Stemmenkast-Windows-GPU.zip" -Force
-              python scripts\splits-cuda.py "dist\Stemmenkast" "dist\gpu-bib"
-              if ($LASTEXITCODE -ne 0) { throw "kon de CUDA-bibliotheken niet apart zetten" }
-              @(
-                'Stemmenkast voor Windows -- met grafische kaart (NVIDIA)',
-                '',
-                'Dit is deel 1 van 2. Pak ook deel 2 uit:',
-                '    Stemmenkast-GPU-bibliotheken.zip',
-                'in DEZELFDE map als waarin nu Stemmenkast.exe staat.',
-                '',
-                'Zonder deel 2 start de app wel, maar rekent hij op de processor.',
-                'Onderaan de pagina zie je wat hij gebruikt.'
-              ) | Set-Content "dist\Stemmenkast\LEES-MIJ-GPU.txt" -Encoding utf8
-              @(
-                'De CUDA-bibliotheken van NVIDIA voor Stemmenkast -- deel 2 van 2.',
-                '',
-                'Pak deze uit in de map waar Stemmenkast.exe staat (de map _internal',
-                'komt dan op de juiste plek).'
-              ) | Set-Content "dist\gpu-bib\LEES-MIJ.txt" -Encoding utf8
-              python scripts\maak-zip.py "dist\Stemmenkast" "Stemmenkast-Windows-GPU.zip" app
-              if ($LASTEXITCODE -ne 0) { throw "kon de app niet inpakken" }
-              python scripts\maak-zip.py "dist\gpu-bib" "Stemmenkast-GPU-bibliotheken.zip" bibliotheken
-              if ($LASTEXITCODE -ne 0) { throw "kon de bibliotheken niet inpakken" }
-            } elseif ($LASTEXITCODE -ne 0) {
-              throw "kon de app niet inpakken"
-            }
-          } else {
-            python scripts\maak-zip.py "dist\Stemmenkast" "Stemmenkast-Windows.zip" app
-            if ($LASTEXITCODE -ne 0) { throw "kon de app niet inpakken" }
-          }
+          $versie = (Get-Content "version.txt" -Raw).Trim()
+          $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/windows-build"
+          # De gebruiker downloadt de processor-versie (221 MB); wat de kaart
+          # toevoegt gaat naar deel 2 en haalt de app zelf op. Het script rekent
+          # na dat deel 1 plus deel 2 exact de kaart-bundel is -- klopt dat niet,
+          # dan komt er geen release uit, want dat merk je anders pas bij hem.
+          python scripts\splits-kaart.py "dist-cpu\Stemmenkast" "dist-cuda\Stemmenkast" "uit" --versie $versie --basis-url $url
+          if ($LASTEXITCODE -ne 0) { throw "de splitsing klopte niet (exit $LASTEXITCODE)" }
+          Move-Item "uit\Stemmenkast-Windows.zip" "Stemmenkast-Windows.zip" -Force
+          Move-Item "uit\Stemmenkast-Kaart-Deel2.zip" "Stemmenkast-Kaart-Deel2.zip" -Force
+          Move-Item "uit\kaart-deel2.json" "kaart-deel2.json" -Force
+          Get-ChildItem "Stemmenkast-Windows.zip", "Stemmenkast-Kaart-Deel2.zip" |
+            ForEach-Object { Write-Host ("{0}: {1:N0} MB" -f $_.Name, ($_.Length / 1MB)) }
 
       - name: Upload Windows package
         uses: actions/upload-artifact@v7
         continue-on-error: true
         with:
           name: Stemmenkast-Windows-${{ inputs.variant }}
-          path: Stemmenkast-*.zip
+          path: |
+            Stemmenkast-*.zip
+            kaart-deel2.json
           if-no-files-found: error
           retention-days: 7
 
-      - name: Publish the build as a release asset
+      - name: Publish to the release
+        if: inputs.variant == 'release'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -251,78 +282,64 @@ jobs:
           # PSNativeCommandUseErrorActionPreference staat hier bewust uit:
           # 'gh release view' hoort exitcode 1 te geven als de release nog niet
           # bestaat, en dat is geen fout maar de normale eerste keer.
-          $soort = "${{ inputs.variant }}"
-          $zip = if ($soort -eq "cuda") { "Stemmenkast-Windows-GPU.zip" } else { "Stemmenkast-Windows.zip" }
           $tag = "windows-build"
           gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --repo $env:GITHUB_REPOSITORY --title "Windows build" --notes "Rolende Windows-build van Stemmenkast: twee versies. Stemmenkast-Windows.zip rekent op de processor; Stemmenkast-Windows-GPU.zip gebruikt een NVIDIA-grafische kaart als die er is. Zie version.json en version-gpu.json." --latest
+            gh release create $tag --repo $env:GITHUB_REPOSITORY --title "Windows build" --notes "Rolende Windows-build van Stemmenkast. Stemmenkast-Windows.zip is de app (221 MB) en rekent op de processor. Wil je je grafische kaart gebruiken, dan haalt de app zelf Stemmenkast-Kaart-Deel2.zip op (1,75 GB, eenmalig). Zie version.json voor de hashes." --latest
             if ($LASTEXITCODE -ne 0) { throw "could not create the release" }
           }
-          # Oude naam opruimen als deze variant eerder anders heette
-          gh release upload $tag $zip --repo $env:GITHUB_REPOSITORY --clobber
-          if ($LASTEXITCODE -ne 0) { throw "could not upload the ZIP to the release" }
-          if (Test-Path "Stemmenkast-GPU-bibliotheken.zip") {
-            gh release upload $tag "Stemmenkast-GPU-bibliotheken.zip" --repo $env:GITHUB_REPOSITORY --clobber
-            if ($LASTEXITCODE -ne 0) { throw "could not upload the library ZIP to the release" }
-          } elseif ($soort -eq "cuda") {
-            # Deze bouw is één bestand. Een oude deel 2 zou alleen maar
-            # verwarren, dus die halen we weg -- maar alléén als hij er is: een
-            # 'niet gevonden' is geen fout, en mag de stap niet laten omvallen.
-            $namen = gh release view $tag --repo $env:GITHUB_REPOSITORY --json assets -q '.assets[].name'
-            if ($namen -contains "Stemmenkast-GPU-bibliotheken.zip") {
-              gh release delete-asset $tag "Stemmenkast-GPU-bibliotheken.zip" --repo $env:GITHUB_REPOSITORY --yes
-              if ($LASTEXITCODE -ne 0) { throw "kon de oude deel 2 niet opruimen" }
-              Write-Host "oude deel 2 opgeruimd"
-            } else {
-              Write-Host "geen deel 2 in deze bouw (één bestand)"
+          foreach ($bestand in @("Stemmenkast-Windows.zip", "Stemmenkast-Kaart-Deel2.zip", "kaart-deel2.json")) {
+            gh release upload $tag $bestand --repo $env:GITHUB_REPOSITORY --clobber
+            if ($LASTEXITCODE -ne 0) { throw "could not upload $bestand to the release" }
+          }
+          # Oude, veel te grote bestanden opruimen: de kaart-versie is nu in twee
+          # delen, en een achtergebleven enkel bestand laat mensen 2 GB downloaden
+          # die ze niet nodig hebben. Alleen als het er staat -- een 'niet
+          # gevonden' is geen fout en mag de stap niet laten omvallen.
+          $namen = gh release view $tag --repo $env:GITHUB_REPOSITORY --json assets -q '.assets[].name'
+          foreach ($oud in @("Stemmenkast-Windows-GPU.zip", "Stemmenkast-GPU-bibliotheken.zip", "version-gpu.json")) {
+            if ($namen -contains $oud) {
+              gh release delete-asset $tag $oud --repo $env:GITHUB_REPOSITORY --yes
+              if ($LASTEXITCODE -ne 0) { throw "kon $oud niet opruimen" }
+              Write-Host "opgeruimd: $oud"
             }
           }
-          # Zonder dit is de uitgangscode die van het laatste externe commando;
-          # een opruimcommando dat niets te doen had zou de stap dan alsnog laten
-          # mislukken terwijl er niets aan de hand is.
+          # Zonder dit is de uitgangscode die van het laatste externe commando.
           exit 0
 
       # De app leest zijn eigen versie en de download-URL uit dit manifest; het
-      # staat in dezelfde release, dus dezelfde link blijft altijd werken. Elke
-      # variant heeft zijn eigen manifest, zodat ze elkaar niet overschrijven.
+      # staat in dezelfde release, dus dezelfde link blijft altijd werken.
       - name: Publish the manifest
+        if: inputs.variant == 'release'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $soort = "${{ inputs.variant }}"
-          $zipnaam = if ($soort -eq "cuda") { "Stemmenkast-Windows-GPU.zip" } else { "Stemmenkast-Windows.zip" }
-          $manifestnaam = if ($soort -eq "cuda") { "version-gpu.json" } else { "version.json" }
-          $zip = Get-Item $zipnaam
-          $hash = (Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLower()
-          $versie = (Get-Content "version.txt" -Raw).Trim()
+          $zip = Get-Item "Stemmenkast-Windows.zip"
+          $deel2 = Get-Item "Stemmenkast-Kaart-Deel2.zip"
+          $basis = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/windows-build"
           $manifest = [ordered]@{
-            versie   = $versie
-            soort    = $soort
-            bestand  = $zipnaam
-            url      = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/windows-build/$zipnaam"
-            sha256   = $hash
-            grootte  = $zip.Length
-            gebouwd  = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-            commit   = $env:GITHUB_SHA
-          }
-          if (Test-Path "Stemmenkast-GPU-bibliotheken.zip") {
-            # Alleen als de bundel niet in één bestand paste; dan staat deel 2 er
-            # ook in, zodat de app (of een mens) kan nakijken of alles er is.
-            $bib = Get-Item "Stemmenkast-GPU-bibliotheken.zip"
-            $manifest["deel2"] = [ordered]@{
-              bestand = $bib.Name
-              url     = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/windows-build/$($bib.Name)"
-              sha256  = (Get-FileHash $bib.FullName -Algorithm SHA256).Hash.ToLower()
-              grootte = $bib.Length
+            versie  = (Get-Content "version.txt" -Raw).Trim()
+            soort   = "cpu"
+            bestand = $zip.Name
+            url     = "$basis/$($zip.Name)"
+            sha256  = (Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLower()
+            grootte = $zip.Length
+            gebouwd = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            commit  = $env:GITHUB_SHA
+            kaart   = [ordered]@{
+              bestand   = $deel2.Name
+              url       = "$basis/$($deel2.Name)"
+              sha256    = (Get-FileHash $deel2.FullName -Algorithm SHA256).Hash.ToLower()
+              grootte   = $deel2.Length
+              opmerking = "De app haalt dit zelf op als je je grafische kaart wil gebruiken."
             }
           }
-          $manifest | ConvertTo-Json | Set-Content $manifestnaam -Encoding utf8
-          Write-Host (Get-Content $manifestnaam -Raw)
-          gh release upload windows-build $manifestnaam --repo $env:GITHUB_REPOSITORY --clobber
-          if ($LASTEXITCODE -ne 0) { throw "could not upload $manifestnaam" }
-          Write-Host "Download: https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download/$zipnaam"
+          $manifest | ConvertTo-Json | Set-Content "version.json" -Encoding utf8
+          Write-Host (Get-Content "version.json" -Raw)
+          gh release upload windows-build "version.json" --repo $env:GITHUB_REPOSITORY --clobber
+          if ($LASTEXITCODE -ne 0) { throw "could not upload version.json" }
+          Write-Host "Download: https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download/Stemmenkast-Windows.zip"
           exit 0

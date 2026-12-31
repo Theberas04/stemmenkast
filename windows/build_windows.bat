@@ -3,8 +3,14 @@ REM Bouwt de Windows-app van Stemmenkast (--onedir) met PyInstaller.
 REM
 REM   windows\build_windows.bat            # processor (kleiner)
 REM   windows\build_windows.bat cuda       # met CUDA voor een NVIDIA-kaart
+REM   windows\build_windows.bat cuda dist-cuda   # en in een eigen uitvoermap
 REM
 REM De omgeving mag leeg zijn: dit script installeert alles zelf.
+REM
+REM De uitvoermap is er voor de bouwstraat: die bouwt de processor-versie en de
+REM kaart-versie naast elkaar (in aparte jobs, want de twee torch-varianten
+REM kunnen niet in dezelfde omgeving staan), en splitst ze daarna met
+REM scripts\splits-kaart.py.
 setlocal
 cd /d "%~dp0.."
 
@@ -16,6 +22,9 @@ if /I "%SOORT%"=="cuda" goto :soort_ok
 echo Onbekende soort '%SOORT%' (kies cpu of cuda).
 exit /b 2
 :soort_ok
+
+set UIT=%2
+if "%UIT%"=="" set UIT=dist
 
 if "%PYTHON%"=="" set PYTHON=python
 echo === Python ===
@@ -57,6 +66,7 @@ set NVIDIA=
 if /I "%SOORT%"=="cuda" set NVIDIA=--collect-binaries nvidia
 
 %PYTHON% -m PyInstaller --noconfirm --clean --onedir --windowed --name "Stemmenkast" ^
+  --distpath "%UIT%" ^
   %ICON% ^
   --add-data "public;public" ^
   --add-data "worker;worker" ^
@@ -74,8 +84,8 @@ if /I "%SOORT%"=="cuda" set NVIDIA=--collect-binaries nvidia
   windows\stemmenkast_app.py
 if errorlevel 1 exit /b 1
 
-if not exist "dist\Stemmenkast\Stemmenkast.exe" (
-  echo De exe is niet gebouwd.
+if not exist "%UIT%\Stemmenkast\Stemmenkast.exe" (
+  echo De exe is niet gebouwd in %UIT%.
   exit /b 1
 )
 
@@ -83,8 +93,8 @@ REM Wat bewezen niet nodig is eruit: dat scheelt ruim 100 MB in de ZIP. Alleen
 REM bij de cuda-variant, want alleen daar zitten die bibliotheken in. versmal.py
 REM controleert daarna dat alles wat torch bij het laden eist er nog is.
 if /I "%SOORT%"=="cuda" (
-  %PYTHON% scripts\versmal.py dist\Stemmenkast || exit /b 1
+  %PYTHON% scripts\versmal.py "%UIT%\Stemmenkast" || exit /b 1
 )
 
-echo Klaar: dist\Stemmenkast\Stemmenkast.exe (%SOORT%)
+echo Klaar: %UIT%\Stemmenkast\Stemmenkast.exe (%SOORT%)
 endlocal

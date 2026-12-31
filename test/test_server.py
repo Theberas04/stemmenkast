@@ -672,6 +672,289 @@ class GeheugenTests(unittest.TestCase):
             self.assertEqual(pogingen, ["cuda", "cpu"], "hij hoort het op de processor over te doen")
 
 
+class KaartTests(unittest.TestCase):
+    """De kaart-bibliotheken ophalen, narekenen en niets stukmaken.
+
+    De app die de gebruiker downloadt is de processor-versie (221 MB). De
+    CUDA-bibliotheken van NVIDIA (1,75 GB) komen er pas bij als hij zijn kaart
+    wil gebruiken. Dat ophalen moet kloppen: een half uitgepakte bibliotheek
+    betekent een torch dat niet meer start -- en dan werkt ook de processor niet
+    meer. Daarom wordt er eerst alles nagerekend en pas daarna iets verzet.
+    """
+
+    @staticmethod
+    def _kaart():
+        import kaart
+
+        return kaart
+
+    @staticmethod
+    def _zip(paden: dict[str, bytes]) -> bytes:
+        import io
+        import zipfile
+
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as pak:
+            for naam, inhoud in paden.items():
+                pak.writestr(naam, inhoud)
+        return buffer.getvalue()
+
+    def _serveer(self, map_: Path) -> int:
+        import functools
+        from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+        class Stil(SimpleHTTPRequestHandler):
+            def log_message(self, *argumenten) -> None:  # noqa: ANN002
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Stil, directory=str(map_)))
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        return server.server_address[1]
+
+    @staticmethod
+    def _schrijf_manifest(bundel: Path, deel2: bytes, url: str, weg: list[str] | None = None,
+                          paden: list[tuple[str, bytes]] | None = None,
+                          ) -> None:
+        import hashlib
+        import json
+
+        (bundel / "_internal").mkdir(parents=True, exist_ok=True)
+        if paden is None:
+            import zipfile
+            with zipfile.ZipFile(__import__("io").BytesIO(deel2)) as pak:
+                paden = [(naam, pak.read(naam)) for naam in pak.namelist()]
+        manifest = {
+            "versie": "1.9.0",
+            "deel2": {
+                "bestand": "Stemmenkast-Kaart-Deel2.zip",
+                "url": url,
+                "sha256": hashlib.sha256(deel2).hexdigest(),
+                "grootte": len(deel2),
+                "uitgepakt": sum(len(i) for _, i in paden),
+                "bestanden": [{"pad": naam, "sha256": hashlib.sha256(inhoud).hexdigest(),
+                               "grootte": len(inhoud)} for naam, inhoud in paden],
+                "weg": weg or [],
+            },
+        }
+        (bundel / "_internal" / "kaart-deel2.json").write_text(
+            json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+
+    def test_zonder_manifest_is_het_niet_van_toepassing(self) -> None:
+        kaart = self._kaart()
+        with tempfile.TemporaryDirectory() as tijdelijk:
+            stand = kaart.stand(Path(tijdelijk))
+        self.assertFalse(stand["van_toepassing"])
+        self.assertFalse(stand["nodig"])
+
+    def test_stand_ziet_wat_er_mist(self) -> None:
+        kaart = self._kaart()
+        inhoud = b"cudaspul" * 50
+        deel2 = self._zip({"_internal/torch/lib/cublas64_13.dll": inhoud})
+        with tempfile.TemporaryDirectory() as tijdelijk:
+            bundel = Path(tijdelijk)
+            self._schrijf_manifest(bundel, deel2, "http://127.0.0.1:1/x.zip")
+            stand = kaart.stand(bundel)
+            self.assertTrue(stand["van_toepassing"])
+            self.assertTrue(stand["nodig"], "er staat nog niets, dus het is nodig")
+            self.assertEqual(stand["aanwezig"], 0)
+            self.assertEqual(stand["bestanden"], 1)
+
+            # met het bestand er op de goede grote is het niet meer nodig
+            doel = bundel / "_internal/torch/lib/cublas64_13.dll"
+            doel.parent.mkdir(parents=True, exist_ok=True)
+            doel.write_bytes(inhoud)
+            stand = kaart.stand(bundel)
+            self.assertFalse(stand["nodig"])
+            self.assertEqual(stand["aanwezig"], 1)
+
+    def test_haalt_op_controleert_en_ruimt_op(self) -> None:
+        kaart = self._kaart()
+        nieuw = b"echte cuda bibliotheek" * 200
+        deel2 = self._zip({"_internal/torch/lib/cublas64_13.dll": nieuw})
+        with tempfile.TemporaryDirectory() as tijdelijk:
+            tijdelijk_pad = Path(tijdelijk)
+            web = tijdelijk_pad / "web"
+            web.mkdir()
+            (web / "Stemmenkast-Kaart-Deel2.zip").write_bytes(deel2)
+            poort = self._serveer(web)
+
+            bundel = tijdelijk_pad / "app"
+            (bundel / "_internal").mkdir(parents=True)
+            oud = bundel / "_internal/oude-torch-python.dll"
+            oud.write_bytes(b"hoort te verdwijnen")
+            self._schrijf_manifest(bundel, deel2,
+                                   f"http://127.0.0.1:{poort}/Stemmenkast-Kaart-Deel2.zip",
+                                   weg=["_internal/oude-torch-python.dll"])
+
+            fasen: list[str] = []
+            einde = kaart.haal(bundel, voortgang=lambda fase, gedaan, totaal: fasen.append(fase))
+
+            self.assertFalse(einde["nodig"])
+            self.assertEqual((bundel / "_internal/torch/lib/cublas64_13.dll").read_bytes(), nieuw)
+            self.assertFalse(oud.exists(), "wat alleen in de processor-versie stond hoort weg")
+            for fase in ("downloaden", "controleren", "plaatsen"):
+                self.assertIn(fase, fasen)
+
+    def test_verkeerde_inhoud_raakt_de_bundel_niet(self) -> None:
+        """De rem: liever niets dan een half uitgepakte bibliotheek."""
+        kaart = self._kaart()
+        deel2 = self._zip({"_internal/torch/lib/cublas64_13.dll": b"inhoud"})
+        with tempfile.TemporaryDirectory() as tijdelijk:
+            tijdelijk_pad = Path(tijdelijk)
+            web = tijdelijk_pad / "web"
+            web.mkdir()
+            (web / "deel2.zip").write_bytes(deel2)
+            poort = self._serveer(web)
+
+            bundel = tijdelijk_pad / "app"
+            (bundel / "_internal").mkdir(parents=True)
+            # manifest met een sha256 die niet klopt
+            import hashlib
+            import json
+            manifest = {
+                "versie": "1.9.0",
+                "deel2": {
+                    "url": f"http://127.0.0.1:{poort}/deel2.zip",
+                    "sha256": hashlib.sha256(deel2).hexdigest(),
+                    "grootte": len(deel2),
+                    "bestanden": [{"pad": "_internal/torch/lib/cublas64_13.dll",
+                                   "sha256": "0" * 64, "grootte": 6}],
+                    "weg": [],
+                },
+            }
+            (bundel / "_internal" / "kaart-deel2.json").write_text(json.dumps(manifest),
+                                                                   encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                kaart.haal(bundel)
+            self.assertFalse((bundel / "_internal/torch/lib/cublas64_13.dll").exists(),
+                             "de bundel hoort ongemoeid te blijven")
+
+    def test_verkeerde_zip_sha_wordt_geweigerd(self) -> None:
+        kaart = self._kaart()
+        deel2 = self._zip({"_internal/torch/lib/cublas64_13.dll": b"inhoud"})
+        with tempfile.TemporaryDirectory() as tijdelijk:
+            tijdelijk_pad = Path(tijdelijk)
+            web = tijdelijk_pad / "web"
+            web.mkdir()
+            (web / "deel2.zip").write_bytes(deel2)
+            poort = self._serveer(web)
+            bundel = tijdelijk_pad / "app"
+            self._schrijf_manifest(bundel, deel2, f"http://127.0.0.1:{poort}/deel2.zip")
+            # het manifest liegt over de ZIP zelf
+            import json
+            pad = bundel / "_internal" / "kaart-deel2.json"
+            gegevens = json.loads(pad.read_text(encoding="utf-8"))
+            gegevens["deel2"]["sha256"] = "1" * 64
+            pad.write_text(json.dumps(gegevens), encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                kaart.haal(bundel)
+            self.assertFalse((bundel / "_internal/torch/lib/cublas64_13.dll").exists())
+
+    def test_bundelmap_is_de_map_van_de_app(self) -> None:
+        # Losse broncode: de projectmap. In de bundel: de map naast de exe, want
+        # daar loopt de ZIP van de kaart vanaf.
+        import paden
+
+        self.assertEqual(paden.bundel_map(), HIER)
+
+
+class SplitsKaartTests(unittest.TestCase):
+    """De splitsing zelf: wat hoort waar, en ziet de controle een fout?
+
+    Dit is de bouwstap die de gebruiker 1,75 GB download scheelt. Gaat er iets
+    mis, dan krijgt hij een app die niet start -- dus de vergelijking en de
+    controle horen getest te worden, niet alleen gedraaid.
+    """
+
+    @staticmethod
+    def _splits():
+        import importlib.util
+
+        pad = HIER / "scripts" / "splits-kaart.py"
+        specificatie = importlib.util.spec_from_file_location("splits_kaart", pad)
+        module = importlib.util.module_from_spec(specificatie)
+        specificatie.loader.exec_module(module)
+        return module
+
+    @staticmethod
+    def _twee_bundels(tijdelijk: Path):
+        """Een kleine processor-bundel en kaart-bundel om mee te rekenen."""
+        cpu_map = tijdelijk / "cpu"
+        kaart_map = tijdelijk / "kaart"
+        (cpu_map / "_internal").mkdir(parents=True)
+        (kaart_map / "_internal/torch/lib").mkdir(parents=True)
+        (cpu_map / "Stemmenkast.exe").write_bytes(b"app")
+        (kaart_map / "Stemmenkast.exe").write_bytes(b"app")
+        (cpu_map / "_internal/x.dll").write_bytes(b"oud")
+        (kaart_map / "_internal/x.dll").write_bytes(b"nieuw")
+        (kaart_map / "_internal/y.dll").write_bytes(b"jong")
+        (cpu_map / "_internal/oud.py").write_bytes(b"p")
+        (cpu_map / "_internal/kaart-deel2.json").write_bytes(b"{}")
+        return cpu_map, kaart_map
+
+    def test_vergelijk_kijkt_naar_inhoud_niet_naar_naam(self) -> None:
+        s = self._splits()
+        with tempfile.TemporaryDirectory() as tijdelijk:
+            cpu_map, kaart_map = self._twee_bundels(Path(tijdelijk))
+            bij, weg = s.vergelijk(s.inventaris(cpu_map), s.inventaris(kaart_map))
+        # x.dll heeft dezelfde naam maar andere inhoud: die hoort bij 'erbij'
+        self.assertIn("_internal/x.dll", bij)
+        self.assertIn("_internal/y.dll", bij)
+        self.assertIn("_internal/oud.py", weg)
+
+    def test_controle_keurt_goed_en_ziet_fouten(self) -> None:
+        s = self._splits()
+        with tempfile.TemporaryDirectory() as tijdelijk:
+            tijdelijk_pad = Path(tijdelijk)
+            cpu_map, kaart_map = self._twee_bundels(tijdelijk_pad)
+            cpu = s.inventaris(cpu_map)
+            kaart = s.inventaris(kaart_map)
+            bij, weg = s.vergelijk(cpu, kaart)
+
+            deel2 = tijdelijk_pad / "deel2.zip"
+            s.maak_deel2(kaart_map, bij, deel2)
+            self.assertEqual(s.controleer(cpu, kaart, deel2, bij, weg), [],
+                             "deze splitsing klopt: deel 1 plus deel 2 is de kaart-bundel")
+
+            # een bestand dat alleen in de processor-versie stond niet weghalen
+            self.assertTrue(s.controleer(cpu, kaart, deel2, bij, []),
+                            "een achtergebleven bestand hoort op te vallen")
+
+            # en een ZIP die niet alles bevat
+            s.maak_deel2(kaart_map, bij[:1], deel2)
+            self.assertTrue(s.controleer(cpu, kaart, deel2, bij, weg),
+                            "een onvolledige deel 2 hoort op te vallen")
+
+    def test_manifest_beschrijft_deel2_volledig(self) -> None:
+        s = self._splits()
+        with tempfile.TemporaryDirectory() as tijdelijk:
+            tijdelijk_pad = Path(tijdelijk)
+            cpu_map, kaart_map = self._twee_bundels(tijdelijk_pad)
+            cpu = s.inventaris(cpu_map)
+            kaart = s.inventaris(kaart_map)
+            bij, weg = s.vergelijk(cpu, kaart)
+            deel2 = tijdelijk_pad / "deel2.zip"
+            s.maak_deel2(kaart_map, bij, deel2)
+
+            manifest = s.maak_manifest("1.9.0", "https://voorbeeld.test/windows-build",
+                                       deel2, bij, kaart, weg)
+            self.assertEqual(manifest["versie"], "1.9.0")
+            deel = manifest["deel2"]
+            self.assertEqual(deel["url"], "https://voorbeeld.test/windows-build/deel2.zip")
+            self.assertEqual(deel["sha256"], s.sha256(deel2))
+            self.assertEqual(deel["grootte"], deel2.stat().st_size)
+            self.assertEqual(deel["weg"], weg)
+            self.assertEqual(sorted(b["pad"] for b in deel["bestanden"]), bij)
+            per_pad = {b["pad"]: b for b in deel["bestanden"]}
+            # de hash per bestand moet die van de kaart-bundel zijn, anders kan de
+            # app na het ophalen niet controleren of het goed is aangekomen
+            self.assertEqual(per_pad["_internal/x.dll"]["sha256"], kaart["_internal/x.dll"][1])
+            self.assertEqual(per_pad["_internal/x.dll"]["grootte"], kaart["_internal/x.dll"][0])
+            self.assertEqual(deel["uitgepakt"], sum(kaart[p][0] for p in bij))
+
+
 class AppVensterTests(unittest.TestCase):
     """Het venster: eigen venster, anders Edge als app-venster, anders browser.
 
